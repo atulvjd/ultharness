@@ -688,7 +688,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         throw fail('Unknown action', 404);
       }
       if (req.method !== 'GET') throw fail('Not found', 404);
-      const asset = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] }[route];
+      const asset = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/workspace.css': ['workspace.css', 'text/css'] }[route];
       if (!asset) throw fail('Not found', 404);
       res.writeHead(200, { 'Content-Type': `${asset[1]}; charset=utf-8`, 'Cache-Control': 'no-cache' }); res.end(readFileSync(path.join(HERE, 'public', asset[0])));
     } catch (err) { if (!res.headersSent) json({ error: err.message }, err.status || 500); else res.end(); }
