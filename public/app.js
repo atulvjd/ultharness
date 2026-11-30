@@ -134,13 +134,13 @@ function overview(approvals, running) {
   const waiting = deliveries.filter(d => ['blocked', 'awaiting_acceptance'].includes(d.status));
   const accepted = deliveries.filter(d => d.status === 'accepted');
   const team = state.agents.filter(a => !a.internal);
-  return `${heading('WORKSPACE', 'Overview', 'A clear view of your projects, agents and next steps.', button('New task', 'new-task', 'plus', 'subtle'))}
+  return `${heading('YOUR COMMAND CENTER', 'Make room for your next idea.', 'Your projects, your agents, and a little more momentum.', button('New task', 'new-task', 'plus', 'subtle'))}
   ${missionLaunchPanel(team, running)}
   <div class="summary-grid">
-    <div class="summary-card"><div class="summary-label">Active deliveries <span class="stat-icon">${icon('folder')}</span></div><div class="summary-value">${active.length}<span>in progress</span></div><div class="summary-caption"><span class="dot lime-dot"></span>${deliveries.length} ${deliveries.length === 1 ? 'client brief' : 'client briefs'} in your workspace</div></div>
-    <div class="summary-card"><div class="summary-label">Agents working <span class="stat-icon">${icon('team')}</span></div><div class="summary-value">${running.length}<span>running now</span></div><div class="summary-caption">${team.filter(a => a.available && a.enabled).length} of ${team.length} team members available</div></div>
-    <div class="summary-card"><div class="summary-label">Needs attention <span class="stat-icon amber">${icon('shield')}</span></div><div class="summary-value ${approvals.length + waiting.length ? 'amber-text' : ''}">${approvals.length + waiting.length}<span>to review</span></div><div class="summary-caption">${approvals.length} task approvals · ${waiting.length} delivery reviews</div></div>
-    <div class="summary-card"><div class="summary-label">Accepted deliveries <span class="stat-icon">${icon('check')}</span></div><div class="summary-value">${accepted.length}<span>accepted by you</span></div><div class="summary-caption">${state.tasks.filter(t => t.status === 'done').length} completed tasks across your workspace</div></div>
+    <div class="summary-card"><div class="summary-label"><span class="metric-number">01</span>Active deliveries <span class="stat-icon">${icon('folder')}</span></div><div class="summary-value">${active.length}<span>in progress</span></div><div class="summary-caption"><span class="dot lime-dot"></span>${deliveries.length} ${deliveries.length === 1 ? 'client brief' : 'client briefs'} in your workspace</div></div>
+    <div class="summary-card"><div class="summary-label"><span class="metric-number">02</span>Agents working <span class="stat-icon">${icon('team')}</span></div><div class="summary-value">${running.length}<span>running now</span></div><div class="summary-caption">${team.filter(a => a.available && a.enabled).length} of ${team.length} team members available</div></div>
+    <div class="summary-card"><div class="summary-label"><span class="metric-number">03</span>Needs attention <span class="stat-icon amber">${icon('shield')}</span></div><div class="summary-value ${approvals.length + waiting.length ? 'amber-text' : ''}">${approvals.length + waiting.length}<span>to review</span></div><div class="summary-caption">${approvals.length} task approvals · ${waiting.length} delivery reviews</div></div>
+    <div class="summary-card"><div class="summary-label"><span class="metric-number">04</span>Accepted deliveries <span class="stat-icon">${icon('check')}</span></div><div class="summary-value">${accepted.length}<span>accepted by you</span></div><div class="summary-caption">${state.tasks.filter(t => t.status === 'done').length} completed tasks across your workspace</div></div>
   </div>
   <a class="overview-usage" href="#usage"><span>${icon('activity')}Model usage</span><strong>${(state.usageTotals?.input_tokens || 0).toLocaleString()} input <span> / </span> ${(state.usageTotals?.output_tokens || 0).toLocaleString()} output</strong><span>View usage ${icon('arrow')}</span></a>
   ${approvals.length ? `<div class="attention-banner">${icon('shield')}<div><strong>Your team is ready for the next step</strong><span>${approvals.length} ${approvals.length === 1 ? 'task is' : 'tasks are'} waiting for your approval.</span></div><button class="text-button" data-action="approvals">Review approvals</button></div>` : ''}
@@ -153,9 +153,9 @@ function missionLaunchPanel(team, running) {
   const ready = team.filter(a => a.available && a.enabled);
   return `<section class="mission-launch" aria-labelledby="mission-launch-title">
     <div class="mission-launch-main">
-      <div class="mission-launch-kicker">${icon('spark')}START SOMETHING</div>
-      <h2 id="mission-launch-title">What are we working on?</h2>
-      <p>Get a focused answer, or turn an idea into a working project.</p>
+      <div class="mission-launch-kicker">${icon('spark')}FROM IDEA TO DONE</div>
+      <h2 id="mission-launch-title">Great work starts here<span class="accent">.</span></h2>
+      <p>Ask a question. Build something ambitious. Your agents are ready when you are.</p>
       <form id="aim-launch-form" class="aim-composer"><fieldset class="composer-modes"><legend class="sr-only">Choose Ask or Build mode</legend><label><input type="radio" name="intent" value="ask" ${composerIntent === 'ask' ? 'checked' : ''}><span>${icon('spark')}Ask<small>One focused answer</small></span></label><label><input type="radio" name="intent" value="build" ${composerIntent === 'build' ? 'checked' : ''}><span>${icon('code')}Build<small>Implement & verify</small></span></label></fieldset>
         <label class="sr-only" for="overview-aim">Describe your next mission</label>
         <textarea id="overview-aim" name="aim" rows="3" maxlength="16000" required placeholder="Ask a question or describe what you want to build…">${e(missionDraft)}</textarea>
@@ -163,8 +163,8 @@ function missionLaunchPanel(team, running) {
       </form>
     </div>
     <aside class="mission-launch-side" aria-label="Available team">
-      <div class="mission-team-heading"><span>Your team</span><a href="#team" class="text-link">Manage</a></div>
-      <div class="mission-team-list">${team.slice(0, 4).map(a => `<div class="mission-team-member">${avatar(a, true)}<div><strong>${e(a.name)}</strong><span>${e(a.role)}</span></div><span class="mission-team-state ${a.activeTaskId ? 'working' : ''}">${!a.enabled ? 'Paused' : a.activeTaskId ? 'Working' : a.available ? 'Ready' : 'Offline'}</span></div>`).join('') || '<p class="muted">Add an agent to get started.</p>'}</div>
+      <div class="mission-team-heading"><span>On your side</span><a href="#team" class="text-link">Manage</a></div>
+      <div class="team-orbit" aria-hidden="true"><span>uh</span><i></i><i></i><i></i></div><div class="mission-team-list">${team.slice(0, 4).map(a => `<div class="mission-team-member">${avatar(a, true)}<div><strong>${e(a.name)}</strong><span>${e(a.role)}</span></div><span class="mission-team-state ${a.activeTaskId ? 'working' : ''}">${!a.enabled ? 'Paused' : a.activeTaskId ? 'Working' : a.available ? 'Ready' : 'Offline'}</span></div>`).join('') || '<p class="muted">Add an agent to get started.</p>'}</div>
       <a class="mission-live-link" href="#live">${icon('activity')}<span>${running.length ? `${running.length} ${running.length === 1 ? 'task' : 'tasks'} running` : `${ready.length} ${ready.length === 1 ? 'agent' : 'agents'} ready`}<small>Open live workspace</small></span>${icon('chevron')}</a>
     </aside>
   </section>`;
