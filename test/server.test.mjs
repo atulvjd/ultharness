@@ -167,7 +167,8 @@ test('the installed local Llama model disables unsupported thinking without chan
   assert.ok(local.includes('model_reasoning_summary="none"'));
   assert.ok(local.includes('read-only'));
   const combo = commandArgs('codex', 'review', { provider: 'omniroute', baseUrl: 'http://127.0.0.1:20128/v1', model: 'ultharness-free' });
-  assert.ok(!combo.some(arg => arg.startsWith('model_reasoning_effort=')));
+  assert.ok(combo.includes('model_reasoning_effort="none"'));
+  assert.ok(!commandArgs('codex', 'review', { provider: 'omniroute', baseUrl: 'http://127.0.0.1:20128/v1', model: 'other/model' }).some(arg => arg.startsWith('model_reasoning_effort=')));
   assert.ok(!commandArgs('codex', 'review').some(arg => arg.startsWith('model_reasoning_effort=')));
 });
 
@@ -498,4 +499,45 @@ test('Claude structured tool calls satisfy the tool activity requirement', async
   await request(`tasks/${created.id}/approve`, {});
   const state = await until(request, s => s.tasks[0].status === 'done');
   assert.equal(state.tasks[0].toolActivityCount, 1);
+});
+
+test('Ask enforces read-only, uses saved memory, records usage and retains totals across retries', async t => {
+  const { request, directory, root } = await fixture(t);
+  const captured = path.join(directory, 'prompt.txt');
+  installFixtureRunner(t, directory, `import {writeFileSync} from 'node:fs'; let input='';process.stdin.on('data',c=>input+=c);process.stdin.on('end',()=>{writeFileSync(${JSON.stringify(captured)},input); console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Answer'}}));console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:100,cached_input_tokens:40,output_tokens:10}}));console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:50,cached_input_tokens:20,output_tokens:5}}));});`);
+  await request('projects/project_home/update', { memory: 'Use the existing vanilla JS architecture.' });
+  const created = (await request('tasks', task({ agentId: 'agent_codex', intent: 'ask', mode: 'edit', requireTools: true, runNow: true }))).body;
+  assert.equal(created.mode, 'review'); assert.equal(created.requireTools, false);
+  await request(`tasks/${created.id}/approve`, {});
+  let state = await until(request, s => s.tasks[0].status === 'done');
+  const { readFileSync } = await import('node:fs');
+  assert.match(readFileSync(captured, 'utf8'), /single question/);
+  assert.match(readFileSync(captured, 'utf8'), /vanilla JS architecture/);
+  assert.equal(state.deliveries.length, 0); assert.equal(state.tasks.length, 1);
+  assert.equal(state.usageTotals.input_tokens, 150); assert.equal(state.usageTotals.cached_input_tokens, 60);
+  await request(`tasks/${created.id}/run`, {});
+  state = (await request('state')).body;
+  assert.equal(state.usageTotals.input_tokens, 150); assert.equal(state.usageTotals.runs, 1);
+  await request(`tasks/${created.id}/approve`, {});
+  state = await until(request, s => s.tasks[0].status === 'done');
+  assert.equal(state.usageTotals.input_tokens, 300); assert.equal(state.usageTotals.runs, 2);
+  assert.equal(state.projects[0].memory, 'Use the existing vanilla JS architecture.');
+});
+
+test('checkpoint API refuses stale previews and queued work before restoring', async t => {
+  const { request, root, directory } = await fixture(t);
+  installFixtureRunner(t, directory, `process.exit(1)`);
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+  git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test'); git('add', '.'); git('commit', '-qm', 'Initial');
+  const cp = (await request('projects/project_home/checkpoint', {})).body;
+  writeFileSync(path.join(root, 'hello.js'), 'changed');
+  const diff = (await request(`checkpoints/${cp.id}`)).body;
+  writeFileSync(path.join(root, 'hello.js'), 'later change');
+  assert.equal((await request(`checkpoints/${cp.id}/restore`, { currentTree: diff.currentTree })).status, 409);
+  const pending = (await request('tasks', task({ agentId: 'agent_codex', runNow: true }))).body;
+  const fresh = (await request(`checkpoints/${cp.id}`)).body;
+  assert.equal((await request(`checkpoints/${cp.id}/restore`, { currentTree: fresh.currentTree })).status, 409);
+  await request(`tasks/${pending.id}/cancel`, {});
+  assert.equal((await request(`checkpoints/${cp.id}/restore`, { currentTree: fresh.currentTree })).status, 200);
+  assert.equal((await request('state')).body.checkpoints.length, 2);
 });

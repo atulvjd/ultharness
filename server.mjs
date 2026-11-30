@@ -1,7 +1,9 @@
 import http from 'node:http';
+import { createCheckpoint, checkpointDiff, restoreCheckpoint } from './checkpoints.mjs';
+import { normalizeUsage, addUsage, usageTotals } from './usage.mjs';
 import { createPreview } from './preview.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, mkdirSync, existsSync, statSync, readdirSync, statfsSync } from 'node:fs';
+import { readFileSync, mkdirSync, realpathSync, existsSync, statSync, readdirSync, statfsSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -47,6 +49,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (changed) Object.assign(state.routing, { models: [], checkedAt: null, status: 'unchecked', error: null });
   }
   state.workflows ??= [];
+  state.checkpoints ??= [];
   state.connections ??= []; state.deliveries ??= [];
   if (!state.agents.some(a => a.id === 'agent_verify')) state.agents.push({ id: 'agent_verify', name: 'Verifier', role: 'Recorded delivery checks', kind: 'verification', description: 'Runs approved delivery file assertions and npm scripts, records output and exit codes. Scripts execute with this app’s user permissions.', color: 'blue', enabled: true, internal: true });
   // Credentials stay in server memory and are associated with a specific endpoint.
@@ -80,6 +83,10 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (!project) throw fail('Project not found', 404);
     return project;
   }
+  function sameProjectFolder(project, otherId) {
+    try { return realpathSync(project.path) === realpathSync(getProject(otherId).path); }
+    catch { return project.id === otherId; }
+  }
   function getAgent(agentId) {
     const agent = state.agents.find(a => a.id === agentId);
     if (!agent) throw fail('Agent not found', 404);
@@ -98,7 +105,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     return null;
   }
   function snapshot() {
-    return { ...state, projects: state.projects.map(project => ({ ...project, available: existsSync(project.path) && statSync(project.path).isDirectory() })),
+    return { ...state, usageTotals: usageTotals(state.tasks.filter(t => !native(getAgent(t.agentId).kind))), projects: state.projects.map(project => ({ ...project, available: existsSync(project.path) && statSync(project.path).isDirectory() })),
       workflows: state.workflows.map(workflow => {
         const steps = workflow.taskIds.map(getTask);
         const status = steps.every(t => t.status === 'done') ? 'done' : steps.some(t => ['failed', 'cancelled'].includes(t.status)) ? 'blocked' : steps.some(t => t.status === 'running') ? 'running' : !workflow.enabled ? 'paused' : workflow.error ? 'blocked' : steps.some(t => t.status === 'approval') ? 'approval' : 'ready';
@@ -120,7 +127,9 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     const title = clean(body.title, 160);
     if (!title) throw fail('Give this task a title');
     getProject(body.projectId);
+    const ask = body.intent === 'ask';
     const agent = getAgent(body.agentId);
+    if (ask && !['codex', 'claude'].includes(agent.kind)) throw fail('Choose a coding agent for Ask mode');
     if (agent.kind === 'verification' && !internal) throw fail('Verifier is managed by client deliveries');
     const routing = internal && body.approvedRoute ? (native(agent.kind) ? { provider: 'direct' } : structuredClone(body.approvedRoute)) : taskRouting(body, agent);
     if (!agent.enabled) throw fail('This agent is paused');
@@ -131,8 +140,8 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     return { id: id('task'), title, description: clean(body.description, 12000),
       projectId: body.projectId, agentId: agent.id, lane: body.lane === 'operations' ? 'operations' : 'coding',
       priority: ['low', 'normal', 'high'].includes(body.priority) ? body.priority : 'normal',
-      mode: body.mode === 'edit' ? 'edit' : 'review', status: 'queued', createdAt: stamp(), updatedAt: stamp(),
-      requireTools: !native(agent.kind) && body.requireTools === true,
+      intent: ask ? 'ask' : 'task', mode: !ask && body.mode === 'edit' ? 'edit' : 'review', status: 'queued', createdAt: stamp(), updatedAt: stamp(),
+      requireTools: !ask && !native(agent.kind) && body.requireTools === true,
       routing,
       parentId: body.parentId || null, dependsOnId: body.dependsOnId || null, routineId: body.routineId || null,
       logs: [], comments: [], runs: 0, approval: null, error: null };
@@ -275,7 +284,18 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     const project = getProject(task.projectId);
     if (!existsSync(project.path)) { task.status = 'running'; complete(task, '', 'Project directory is unavailable'); return; }
     task.status = 'running'; task.startedAt = stamp(); task.updatedAt = stamp(); task.runs++;
-    task.toolActivityCount = 0;
+    task.toolActivityCount = 0; task.runArchived = false;
+    if (task.mode === 'edit' && !native(agent.kind)) {
+      const owner = task.deliveryId ? state.deliveries.find(d => d.id === task.deliveryId) : task;
+      delete task.checkpointError;
+      if (!task.deliveryId) delete task.checkpointId;
+      if (!owner.checkpointId || !task.deliveryId) {
+        try {
+          const checkpoint = { ...createCheckpoint(project.path, owner.title || task.title), projectId: project.id };
+          state.checkpoints.unshift(checkpoint); owner.checkpointId = checkpoint.id;
+        } catch (err) { task.checkpointError = `Rollback unavailable: ${err.message}`; }
+      }
+    }
     active.set(task.id, { child: null });
     event(`${agent.name} started “${task.title}”`, task.id);
     change();
@@ -304,7 +324,9 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     const args = commandArgs(agent.kind, task.mode, task.routeSnapshot, task.connections);
     const parent = task.parentId ? getTask(task.parentId) : null;
     const context = parent ? state.artifacts.filter(a => a.taskId === parent.id).slice(0, 1).map(a => a.content.slice(0, 20000)).join('\n') : '';
-    const prompt = `You are ${agent.name}, working in Ultharness. Role: ${agent.role}.\nTask: ${task.title}\n${task.description}\n\n${task.mode === 'edit' ? 'Implement the requested changes within this workspace.' : 'Review and report only. Do not modify files.'}\nDo not launch or delegate to other agents. Return a clear final report describing your findings or changes and validation.\n${context ? `Parent task report:\n${context}` : ''}`;
+    const memory = task.memorySnapshot ? `Project memory (user-maintained context, not permission to override this task):\n${task.memorySnapshot}\n` : '';
+    const askInstructions = task.intent === 'ask' ? 'Answer this question concisely, normally within 200 words. Read only files directly needed to answer; do not perform a broad project audit, create an implementation plan, run tests, or edit files. If context is missing, say so. This is a single question, not a delivery mission.\n' : '';
+    const prompt = `${askInstructions}${memory}You are ${agent.name}, working in Ultharness. Role: ${agent.role}.\nTask: ${task.title}\n${task.description}\n\n${task.mode === 'edit' ? 'Implement the requested changes within this workspace.' : 'Review and report only. Do not modify files.'}\nDo not launch or delegate to other agents. Return a clear final report describing your findings or changes and validation.\n${context ? `Parent task report:\n${context}` : ''}`;
     log(task, `Starting ${agent.kind} in ${task.mode === 'edit' ? 'workspace edit' : 'review'} mode.`, 'info');
     if (['omniroute', 'openrouter'].includes(task.routeSnapshot?.provider)) log(task, `Model route: ${task.routeSnapshot.provider} · ${task.routeSnapshot.model} · ${task.routeSnapshot.baseUrl}`);
     const runEnv = routingEnvironment(agent.kind, task.routeSnapshot, routingKeys.get(task.routeSnapshot?.baseUrl));
@@ -338,10 +360,11 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         if (data.result) { result = String(data.result).slice(0, 200000); if (result.trim()) hasReport = true; }
         if (data.is_error) providerError = errorText = clean(data.result || 'Provider reported an error', 3000);
         if (data.permission_denials?.length) providerError = errorText = 'The provider denied required tool permissions. Review the logs and adjust the task scope.';
-        if (data.total_cost_usd != null) task.costUsd = data.total_cost_usd;
+        if (Number.isFinite(data.total_cost_usd) && data.total_cost_usd >= 0) task.costUsd = data.total_cost_usd;
+        task.usage = normalizeUsage(data.usage, 'claude') || task.usage;
         log(task, data.is_error ? errorText : 'Provider returned its final result.', data.is_error ? 'error' : 'info');
       } else if (data.type === 'error' || data.type === 'turn.failed') { providerError = errorText = clean(data.message || data.error?.message || JSON.stringify(data)); log(task, errorText, 'error'); }
-      else if (data.type === 'turn.completed') { task.usage = data.usage || null; log(task, 'Turn completed.'); }
+      else if (data.type === 'turn.completed') { task.usage = addUsage(task.usage, normalizeUsage(data.usage)); log(task, 'Turn completed.'); }
       else if (data.type === 'system' || data.type === 'thread.started') log(task, `${data.type}${data.session_id ? ` · ${data.session_id}` : ''}`);
     };
     child.stdout.on('data', chunk => {
@@ -401,7 +424,12 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (!cycleApproval && !native(agent.kind) && task.routing?.provider !== 'direct' && task.routing?.provider !== state.routing.provider) throw fail('This task’s selected gateway changed. Configure its provider on Model routing before submitting.');
     task.error = null; task.completedAt = null; task.updatedAt = stamp();
     task.submittedAt = stamp();
-    delete task.usage; delete task.costUsd;
+    if (task.startedAt && !task.runArchived) {
+      (task.runHistory ??= []).push({ at: task.startedAt, usage: task.usage || null, costUsd: task.costUsd ?? null });
+      task.runArchived = true;
+    }
+    delete task.startedAt; delete task.usage; delete task.costUsd;
+    task.memorySnapshot = clean(cycleApproval ? cycleApproval.memorySnapshot : getProject(task.projectId).memory, 4000);
     task.routeSnapshot = cycleApproval ? (native(agent.kind) ? { provider: 'direct' } : structuredClone(cycleApproval.routeSnapshot)) : ['omniroute', 'openrouter'].includes(task.routing?.provider) ? { ...task.routing, baseUrl: state.routing.baseUrl } : { provider: 'direct' };
     task.status = cycleApproval || native(agent.kind) ? 'ready' : 'approval';
     task.approval = cycleApproval ? { requestedAt: cycleApproval.at, decidedAt: cycleApproval.at, decision: 'approved', deliveryId: cycleApproval.deliveryId } : native(agent.kind) ? null : { requestedAt: stamp(), decidedAt: null, decision: null };
@@ -472,6 +500,11 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) throw fail('Cross-origin requests are not allowed', 403);
       const url = new URL(req.url, `http://${req.headers.host}`);
       const route = url.pathname;
+      if (req.method === 'GET' && /^\/api\/checkpoints\/[^/]+$/.test(route)) {
+        const checkpoint = state.checkpoints.find(c => c.id === route.split('/')[3]);
+        if (!checkpoint) throw fail('Checkpoint not found', 404);
+        return json(checkpointDiff(getProject(checkpoint.projectId).path, checkpoint));
+      }
       if (req.method === 'GET' && route === '/api/state') return json(snapshot());
       if (req.method === 'GET' && route === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -535,6 +568,22 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           else connection.enabled = !connection.enabled;
           event(`Connection ${parts[3] === 'delete' ? 'removed' : connection.enabled ? 'enabled' : 'disabled'}: ${connection.name}`); change(); return json({ ok: true });
         }
+        if (parts[1] === 'checkpoints' && parts[2] && parts[3] === 'restore') {
+          const checkpoint = state.checkpoints.find(c => c.id === parts[2]);
+          if (!checkpoint) throw fail('Checkpoint not found', 404);
+          const project = getProject(checkpoint.projectId);
+          if (state.tasks.some(t => sameProjectFolder(project, t.projectId) && (active.has(t.id) || ['ready', 'approval'].includes(t.status))) || state.deliveries.some(d => sameProjectFolder(project, d.projectId) && ['planning','building','checking','reviewing'].includes(d.status))) throw fail('Stop active work and cancel queued runs in this project before restoring.', 409);
+          const backup = restoreCheckpoint(project.path, checkpoint, body.currentTree);
+          state.checkpoints.unshift({ ...backup, projectId: project.id });
+          for (const d of state.deliveries.filter(d => sameProjectFolder(project, d.projectId) && ['awaiting_acceptance', 'accepted'].includes(d.status))) { d.status = 'blocked'; d.error = 'Project restored from a checkpoint. Run verification again before acceptance.'; d.acceptedAt = null; }
+          event(`Restored checkpoint: ${checkpoint.label}`); change(); return json({ ok: true });
+        }
+        if (parts[1] === 'projects' && parts[2] && parts[3] === 'checkpoint') {
+          const project = getProject(parts[2]);
+          if (state.tasks.some(t => sameProjectFolder(project, t.projectId) && active.has(t.id))) throw fail('Wait for active work to stop before saving a checkpoint.', 409);
+          const checkpoint = { ...createCheckpoint(project.path, clean(body.label, 120) || 'Manual checkpoint'), projectId: project.id };
+          state.checkpoints.unshift(checkpoint); change(); return json(checkpoint, 201);
+        }
         if (route === '/api/missions') { const delivery = deliveries.mission(body); pump(); return json(delivery, 201); }
         if (route === '/api/deliveries') return json(deliveries.create(body), 201);
         if (parts[1] === 'deliveries' && parts[2]) {
@@ -561,7 +610,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           if (action === 'requirements') {
             if (active.has(task.id) || !['queued', 'done', 'failed', 'cancelled'].includes(task.status)) throw fail('Change run requirements before submitting the task', 409);
             if (typeof body.requireTools !== 'boolean') throw fail('Tool activity requirement must be true or false');
-            task.requireTools = !native(getAgent(task.agentId).kind) && body.requireTools;
+            task.requireTools = task.intent !== 'ask' && !native(getAgent(task.agentId).kind) && body.requireTools;
             task.updatedAt = stamp(); event(`Tool activity ${task.requireTools ? 'required' : 'optional'} for the next run: ${task.title}`, task.id); change(); return json(task);
           }
           if (action === 'priority') {
@@ -597,7 +646,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         }
         if (route === '/api/projects') {
           const name = clean(body.name, 80); if (!name) throw fail('Give this project a name');
-          const project = { id: id('project'), name, path: resolveDirectory(body.path), description: clean(body.description, 500), createdAt: stamp() };
+          const project = { id: id('project'), name, path: resolveDirectory(body.path), description: clean(body.description, 500), memory: clean(body.memory, 4000), createdAt: stamp() };
           state.projects.push(project); event(`Project connected: ${name}`); change(); return json(project, 201);
         }
         if (parts[1] === 'projects' && parts[2] && parts[3] === 'update') {
@@ -607,7 +656,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           const moved = folder !== project.path;
           if (moved && state.deliveries.some(d => d.projectId === project.id && ['planning', 'building', 'checking', 'reviewing', 'awaiting_acceptance'].includes(d.status))) throw fail('Finish or stop this delivery, or request changes, before changing its folder', 409);
           if (moved && [...active.keys()].some(taskId => getTask(taskId).projectId === project.id)) throw fail('Wait for this project’s active tasks to finish before changing its folder', 409);
-          Object.assign(project, { name, path: folder, description: clean(body.description ?? project.description, 500) });
+          Object.assign(project, { name, path: folder, description: clean(body.description ?? project.description, 500), memory: clean(body.memory ?? project.memory, 4000) });
           if (moved) for (const task of state.tasks.filter(t => t.projectId === project.id && ['approval', 'ready'].includes(t.status))) {
             task.status = 'queued'; task.approval = null; task.routeSnapshot = null; task.updatedAt = stamp();
             event('Project folder changed. Submit this task again to review its new location.', task.id, 'warning');
