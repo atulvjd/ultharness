@@ -260,3 +260,9 @@ Open **Changes & rollback** on a project checkpoint, edit task or live mission t
 ## Workspace presentation
 
 The shared UI uses `public/workspace.css` after the base styles to keep navigation, surfaces, typography, forms and responsive layouts consistent across all views. The overview has separate keyboard-accessible Ask/Build choices, a compact team panel and a usage shortcut. Mobile task tables become stacked rows with full titles, agent, status and project details. The Mac packaging allowlist includes the shared stylesheet.
+
+## Focused task context
+
+In **Quick Ask** or an ordinary coding-agent task, change **Project context → Scope** to **Selected files & folders**. Browse the project, filter names in the current folder, and select up to 20 project-relative files or folders. Selected chips remain visible while navigating; changing the project clears the selection. Folder selections include their contents. Switch back to Automatic to let the agent choose context.
+
+Selections are saved with the task and shown on its detail/approval screen. The runner receives path names and focused-reading instructions rather than preloading file contents. Paths are validated when creating, submitting and launching the task; missing paths stop execution. The picker excludes hidden paths, common generated folders, symlinks and known private/binary file types. Listings are bounded to 300 results from at most 2,000 names per folder. This guides model attention and can reduce unnecessary exploration; it is not a filesystem sandbox or a token limit. Project memory, task instructions and any parent report still accompany the request. Managed build missions and routines keep their existing context behavior.
