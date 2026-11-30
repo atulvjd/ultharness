@@ -372,7 +372,7 @@ dialog::backdrop { background: #080b08bd; backdrop-filter: blur(8px); }
 .form-note { display: flex; align-items: flex-start; gap: 9px; padding: 13px 15px; border: 1px solid #475b31; border-radius: 7px; background: #28371c; color: #d0e2b6; font-size: 14px; line-height: 1.8; margin-bottom: 18px; }
 .form-note>.icon { width: 16px; height: 16px; margin-top: 2px; }
 .form-note a { text-decoration: underline; }
-.checkbox-label { display: flex !important; align-items: center; gap: 9px; font-size: 14px !important; font-weight: 400 !important; margin-bottom: 0 !important; }
+.checkbox-label:not([hidden]) { display: flex !important; align-items: center; gap: 9px; font-size: 14px !important; font-weight: 400 !important; margin-bottom: 0 !important; }
 .checkbox-label input { margin: 0; }
 .dialog-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding: 17px 25px; border-top: 1px solid #3a413b; background: #22272a; }
 .brief-form-intro { display: flex; gap: 14px; padding: 18px; margin-bottom: 25px; border: 1px solid #536c3a; border-radius: 9px; background: #2a3a1d; }
