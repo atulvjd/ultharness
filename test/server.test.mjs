@@ -541,3 +541,26 @@ test('checkpoint API refuses stale previews and queued work before restoring', a
   assert.equal((await request(`checkpoints/${cp.id}/restore`, { currentTree: fresh.currentTree })).status, 200);
   assert.equal((await request('state')).body.checkpoints.length, 2);
 });
+
+test('context selection is validated, saved and passed to a single Ask runner', async t => {
+  const { request, directory, root } = await fixture(t);
+  const captured = path.join(directory, 'context-prompt.txt');
+  installFixtureRunner(t, directory, `import {writeFileSync} from 'node:fs';let input='';process.stdin.on('data',c=>input+=c);process.stdin.on('end',()=>{writeFileSync(${JSON.stringify(captured)},input);console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Focused answer'}}));});`);
+  const listing = await request('projects/project_home/context');
+  assert.equal(listing.status, 200); assert.ok(listing.body.entries.some(e => e.path === 'hello.js'));
+  assert.equal((await request('projects/project_home/context?path=..')).status, 400);
+  const bad = await request('tasks', task({agentId:'agent_codex', intent:'ask', contextMode:'selected', contextPaths:['../outside']}));
+  assert.equal(bad.status, 400); assert.equal((await request('state')).body.tasks.length, 0);
+  const selected = (await request('tasks', task({agentId:'agent_codex', intent:'ask', contextMode:'selected', contextPaths:['hello.js'], runNow:true}))).body;
+  assert.deepEqual(selected.contextPaths, ['hello.js']);
+  await request(`tasks/${selected.id}/approve`, {});
+  let state = await until(request, s => s.tasks[0].status === 'done');
+  const {readFileSync, unlinkSync} = await import('node:fs');
+  const prompt = readFileSync(captured, 'utf8');
+  assert.match(prompt, /Selected project context.*\["hello.js"\]/);
+  assert.match(prompt, /Do not scan the whole workspace/);
+  assert.ok(!prompt.includes('export const hello'), 'picker sends paths, not source contents');
+  assert.equal(state.tasks.length, 1); assert.equal(state.deliveries.length, 0);
+  unlinkSync(path.join(root,'hello.js'));
+  assert.equal((await request(`tasks/${selected.id}/run`, {})).status, 400);
+});

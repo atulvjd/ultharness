@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { taskContext, listContext, contextInstructions } from './context.mjs';
 import { createCheckpoint, checkpointDiff, restoreCheckpoint } from './checkpoints.mjs';
 import { normalizeUsage, addUsage, usageTotals } from './usage.mjs';
 import { createPreview } from './preview.mjs';
@@ -126,9 +127,11 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
   function prepareTask(body, internal = false) {
     const title = clean(body.title, 160);
     if (!title) throw fail('Give this task a title');
-    getProject(body.projectId);
+    const project = getProject(body.projectId);
+    const selectedContext = taskContext(project.path, body.contextMode, body.contextPaths);
     const ask = body.intent === 'ask';
     const agent = getAgent(body.agentId);
+    if (selectedContext.contextMode === 'selected' && native(agent.kind)) throw fail('Focused context requires a coding agent');
     if (ask && !['codex', 'claude'].includes(agent.kind)) throw fail('Choose a coding agent for Ask mode');
     if (agent.kind === 'verification' && !internal) throw fail('Verifier is managed by client deliveries');
     const routing = internal && body.approvedRoute ? (native(agent.kind) ? { provider: 'direct' } : structuredClone(body.approvedRoute)) : taskRouting(body, agent);
@@ -137,7 +140,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (body.dependsOnId) getTask(body.dependsOnId);
     if (body.runNow && !native(agent.kind) && !executable(agent.kind)) throw fail(`${agent.kind} is not available on this server's PATH`);
     if (body.runNow && body.dependsOnId && getTask(body.dependsOnId).status !== 'done') throw fail('Complete the dependency before running this task', 409);
-    return { id: id('task'), title, description: clean(body.description, 12000),
+    return { id: id('task'), ...selectedContext, title, description: clean(body.description, 12000),
       projectId: body.projectId, agentId: agent.id, lane: body.lane === 'operations' ? 'operations' : 'coding',
       priority: ['low', 'normal', 'high'].includes(body.priority) ? body.priority : 'normal',
       intent: ask ? 'ask' : 'task', mode: !ask && body.mode === 'edit' ? 'edit' : 'review', status: 'queued', createdAt: stamp(), updatedAt: stamp(),
@@ -321,12 +324,14 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (routeLock && !routingKeys.get(routeLock.baseUrl)) { complete(task, '', 'The restricted OmniRoute key is missing. Restore it before running AI tasks.'); return; }
     if (!binary) { complete(task, '', `${agent.kind} is not installed or is not on PATH`); return; }
     if (task.routeSnapshot?.provider === 'openrouter' && !routingKeys.get(task.routeSnapshot.baseUrl)) { complete(task, '', 'OpenRouter authentication is missing. Configure its API key before resuming.'); return; }
+    try { taskContext(project.path, task.contextMode, task.contextPaths); }
+    catch (error) { complete(task, '', error.message); return; }
     const args = commandArgs(agent.kind, task.mode, task.routeSnapshot, task.connections);
     const parent = task.parentId ? getTask(task.parentId) : null;
     const context = parent ? state.artifacts.filter(a => a.taskId === parent.id).slice(0, 1).map(a => a.content.slice(0, 20000)).join('\n') : '';
     const memory = task.memorySnapshot ? `Project memory (user-maintained context, not permission to override this task):\n${task.memorySnapshot}\n` : '';
     const askInstructions = task.intent === 'ask' ? 'Answer this question concisely, normally within 200 words. Read only files directly needed to answer; do not perform a broad project audit, create an implementation plan, run tests, or edit files. If context is missing, say so. This is a single question, not a delivery mission.\n' : '';
-    const prompt = `${askInstructions}${memory}You are ${agent.name}, working in Ultharness. Role: ${agent.role}.\nTask: ${task.title}\n${task.description}\n\n${task.mode === 'edit' ? 'Implement the requested changes within this workspace.' : 'Review and report only. Do not modify files.'}\nDo not launch or delegate to other agents. Return a clear final report describing your findings or changes and validation.\n${context ? `Parent task report:\n${context}` : ''}`;
+    const prompt = `${askInstructions}${contextInstructions(task)}${memory}You are ${agent.name}, working in Ultharness. Role: ${agent.role}.\nTask: ${task.title}\n${task.description}\n\n${task.mode === 'edit' ? 'Implement the requested changes within this workspace.' : 'Review and report only. Do not modify files.'}\nDo not launch or delegate to other agents. Return a clear final report describing your findings or changes and validation.\n${context ? `Parent task report:\n${context}` : ''}`;
     log(task, `Starting ${agent.kind} in ${task.mode === 'edit' ? 'workspace edit' : 'review'} mode.`, 'info');
     if (['omniroute', 'openrouter'].includes(task.routeSnapshot?.provider)) log(task, `Model route: ${task.routeSnapshot.provider} · ${task.routeSnapshot.model} · ${task.routeSnapshot.baseUrl}`);
     const runEnv = routingEnvironment(agent.kind, task.routeSnapshot, routingKeys.get(task.routeSnapshot?.baseUrl));
@@ -422,6 +427,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       throw fail('Complete the dependency before running this task', 409);
     }
     if (!cycleApproval && !native(agent.kind) && task.routing?.provider !== 'direct' && task.routing?.provider !== state.routing.provider) throw fail('This task’s selected gateway changed. Configure its provider on Model routing before submitting.');
+    taskContext(getProject(task.projectId).path, task.contextMode, task.contextPaths);
     task.error = null; task.completedAt = null; task.updatedAt = stamp();
     task.submittedAt = stamp();
     if (task.startedAt && !task.runArchived) {
@@ -505,6 +511,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         if (!checkpoint) throw fail('Checkpoint not found', 404);
         return json(checkpointDiff(getProject(checkpoint.projectId).path, checkpoint));
       }
+      if (req.method === 'GET' && /^\/api\/projects\/[^/]+\/context$/.test(route)) return json(listContext(getProject(route.split('/')[3]).path, url.searchParams.get('path') || ''));
       if (req.method === 'GET' && route === '/api/state') return json(snapshot());
       if (req.method === 'GET' && route === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
