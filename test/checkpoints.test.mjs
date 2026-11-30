@@ -1,0 +1,52 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, unlinkSync, mkdirSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createCheckpoint, checkpointDiff, restoreCheckpoint } from '../checkpoints.mjs';
+function repo(t) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'uh-checkpoint-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+  git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  writeFileSync(path.join(root, '.gitignore'), 'private.txt\n');
+  writeFileSync(path.join(root, 'file.txt'), 'original\n');
+  writeFileSync(path.join(root, 'deleted.txt'), 'keep\n');
+  git('add', '.'); git('commit', '-qm', 'Initial');
+  return { root, git, write: (file, text) => writeFileSync(path.join(root, file), text) };
+}
+test('rollback preserves preexisting edits and staging, restores binary/deleted/new files, and has recovery', t => {
+  const { root, git, write } = repo(t);
+  write('file.txt', 'staged\n'); git('add', 'file.txt'); write('file.txt', 'preexisting edit\n');
+  write('untracked.txt', 'preexisting new file\n'); write('binary.bin', Buffer.from([0, 1, 2, 3]));
+  const index = git('write-tree'), checkpoint = createCheckpoint(root, 'Before build');
+  write('file.txt', 'agent edit\n'); unlinkSync(path.join(root, 'deleted.txt'));
+  write('untracked.txt', 'agent edit to new file\n'); write('binary.bin', Buffer.from([0, 3, 8, 9]));
+  write('added.txt', 'agent added\n'); write('private.txt', 'ignored secret');
+  const diff = checkpointDiff(root, checkpoint);
+  assert.match(diff.summary, /added.txt/); assert.ok(!diff.patch.includes('ignored secret'));
+  const backup = restoreCheckpoint(root, checkpoint, diff.currentTree);
+  assert.equal(readFileSync(path.join(root, 'file.txt'), 'utf8'), 'preexisting edit\n');
+  assert.equal(readFileSync(path.join(root, 'deleted.txt'), 'utf8'), 'keep\n');
+  assert.equal(readFileSync(path.join(root, 'untracked.txt'), 'utf8'), 'preexisting new file\n');
+  assert.deepEqual(readFileSync(path.join(root, 'binary.bin')), Buffer.from([0, 1, 2, 3]));
+  assert.equal(existsSync(path.join(root, 'added.txt')), false);
+  assert.equal(readFileSync(path.join(root, 'private.txt'), 'utf8'), 'ignored secret');
+  assert.equal(git('write-tree'), index);
+  restoreCheckpoint(root, backup, checkpointDiff(root, backup).currentTree);
+  assert.equal(readFileSync(path.join(root, 'file.txt'), 'utf8'), 'agent edit\n');
+  assert.equal(existsSync(path.join(root, 'added.txt')), true);
+});
+test('rollback rejects a stale preview, changed HEAD, and project subfolders', t => {
+  const { root, git, write } = repo(t);
+  const checkpoint = createCheckpoint(root, 'Baseline');
+  write('file.txt', 'first edit'); const diff = checkpointDiff(root, checkpoint);
+  write('file.txt', 'later edit');
+  assert.throws(() => restoreCheckpoint(root, checkpoint, diff.currentTree), /Files changed/);
+  assert.equal(readFileSync(path.join(root, 'file.txt'), 'utf8'), 'later edit');
+  mkdirSync(path.join(root, 'sub'));
+  assert.throws(() => createCheckpoint(path.join(root, 'sub'), 'Sub'), /repository root/);
+  git('add', '.'); git('commit', '-qm', 'Later commit');
+  assert.throws(() => checkpointDiff(root, checkpoint), /HEAD changed/);
+});
