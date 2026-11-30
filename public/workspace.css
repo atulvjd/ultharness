@@ -302,3 +302,29 @@ footer > span:last-child { font-size: 10px; }
   .task-table .priority-mark { position: absolute; right: 0; top: 0; }
   .summary-caption { font-size: 11px; }.mission-team-member > div > span { font-size: 10px; }
 }
+
+/* Focused project context. */
+.context-picker { min-width: 0; border: 1px solid #3b4638; border-radius: 10px; padding: 16px; margin: 0 0 22px; }
+.context-picker legend { padding: 0 7px; color: #c8d7ba; font-size: 12px; font-weight: 550; }
+.context-picker > label { margin-bottom: 0; }
+.context-picker [data-context-browser] > p { margin: 13px 0; }
+.context-selection-count { color: #a2ae9a; font-size: 11px; margin: 12px 0 8px; }
+.context-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 3px 7px 3px 10px; margin: 0 5px 6px 0; background: #2a3424; border: 1px solid #45553a; border-radius: 7px; }
+.context-chip code { font-size: 11px; overflow-wrap: anywhere; }
+.context-chip button { display: grid; place-items: center; width: 28px; height: 28px; background: transparent; border: 0; border-radius: 5px; }
+.context-chip button:hover { background: #46553a; }
+.context-chip .icon { width: 13px; height: 13px; }
+.context-browser-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; }
+.context-browser-top code { font-size: 11px; overflow-wrap: anywhere; }
+.context-filter { margin: 9px 0 12px !important; }
+.context-entries { max-height: 260px; overflow-y: auto; border: 1px solid #333b37; border-radius: 8px; background: #14191a; }
+.context-entry { display: flex; align-items: center; min-height: 44px; gap: 6px; padding: 0 7px 0 12px; }
+.context-entry + .context-entry { border-top: 1px solid #2b3330; }
+.context-entry > label { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; margin: 0; padding: 11px 0; cursor: pointer; }
+.context-entry > label > span { overflow-wrap: anywhere; font-size: 12px; }
+.context-entry .icon { width: 15px; height: 15px; color: #b1c49f; }
+.context-parent { padding: 9px 12px; }.context-parent > .icon { transform: rotate(180deg); }
+.context-empty { padding: 14px; color: #a2aaa3; font-size: 12px; }
+.task-context-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px; margin: 15px 0; background: #1b2319; border: 1px solid #3d4b35; border-radius: 9px; font-size: 12px; }
+.task-context-summary code { padding: 3px 7px; background: #293323; border-radius: 5px; overflow-wrap: anywhere; }
+@media(max-width:600px) { .context-picker { padding: 13px; }.context-chip button { width: 34px; height: 34px; }.context-entry .icon-button { width: 42px; height: 42px; } }

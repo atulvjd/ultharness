@@ -295,6 +295,8 @@ function syncRoutingFields(form) {
   if (!fields) return;
   fields.hidden = isNative(agent(form.elements.agentId.value));
   for (const field of $$('[data-tool-requirement], [data-tool-requirement-help]', form)) field.hidden = fields.hidden || form.elements.intent?.value === 'ask';
+  const picker = $('[data-context-picker]', form);
+  if (picker) { picker.hidden = fields.hidden; for (const control of $$('input, select, button', picker)) control.disabled = fields.hidden; }
   const modelField = $('[data-model-field]', form);
   if (modelField) modelField.hidden = form.elements.route.value === 'direct';
 }
@@ -317,6 +319,7 @@ function taskForm({ agentId = 'agent_scout', projectId = state.projects.find(p =
     ${ask ? '<input type="hidden" name="intent" value="ask"><p class="route-form-help">One read-only answer. No planner, reviewer or automatic repairs. The agent may read relevant project files.</p>' : ''}<label>${ask ? 'Question' : routine ? 'Routine' : 'Task'} name<input name="title" required maxlength="160" placeholder="What would you like to get done?" value="${e(title)}" autofocus></label>
     <label>Instructions<textarea name="description" rows="4" placeholder="Describe the goal, context, and what a good result looks like…">${e(description)}</textarea></label>
     <div class="form-row"><label>Assign to<select name="agentId">${options(state.agents.filter(a => a.enabled && !a.internal && (!ask || ['codex','claude'].includes(a.kind))), agentId)}</select></label><label>Project<select name="projectId">${options(state.projects, projectId)}</select></label></div>
+    ${!routine ? contextPickerMarkup() : ''}
     <div class="form-row"><label>Workstream<select name="lane"><option value="coding" ${(taskLane || (a?.kind === 'health' ? 'operations' : 'coding')) === 'coding' ? 'selected' : ''}>Coding</option><option value="operations" ${(taskLane || (a?.kind === 'health' ? 'operations' : 'coding')) === 'operations' ? 'selected' : ''}>Operations</option></select></label><label>${routine ? 'Repeat every (minutes)' : 'Priority'}${routine ? `<input name="intervalMinutes" type="number" min="1" max="43200" step="1" required value="${saved?.intervalMinutes || 60}" list="routine-intervals"><datalist id="routine-intervals"><option value="60">Hourly</option><option value="360">Every 6 hours</option><option value="1440">Daily</option><option value="10080">Weekly</option></datalist><small>1 minute to 30 days. Changing the interval starts a new countdown.</small>` : '<select name="priority"><option value="normal">Normal</option><option value="high">High</option><option value="low">Low</option></select>'}</label></div>
     <label ${ask ? 'hidden' : ''}>AI access mode<select name="mode"><option value="review">Review — analysis without file edits</option><option value="edit">Edit — allow changes in the project</option></select><small>Applies to CLI agents. Built-in checks always read only.</small></label>
     <label class="checkbox-label" data-tool-requirement ${ask ? 'hidden' : ''}><input type="checkbox" name="requireTools" ${requireTools ? 'checked' : ''}>Require recorded tool activity</label><p class="route-form-help" data-tool-requirement-help>Fail this AI run if it responds without using tools. This does not verify report accuracy.</p>
@@ -355,7 +358,7 @@ function renderDetail() {
     ${t.deliveryId ? `<div class="form-note">${icon('shield')}Managed by a client delivery. Use delivery controls to restart or change scope. <a href="#deliveries" data-action="close-dialog">Open deliveries</a></div>` : ''}
     ${!isNative(a) && t.intent !== 'ask' ? `<div class="task-scheduling"><label class="checkbox-label"><input type="checkbox" name="taskRequireTools" data-task-id="${t.id}" ${t.requireTools ? 'checked' : ''} ${t.deliveryId || !['queued', 'done', 'failed', 'cancelled'].includes(t.status) || t.stopping ? 'disabled' : ''}>Require tool activity for this task’s next run</label>${t.runs ? `<span>${t.toolActivityCount == null ? 'Tool activity was not recorded for this run' : `${t.toolActivityCount} recorded tool actions`}</span>` : ''}</div>` : ''}
     ${['omniroute','openrouter'].includes((t.routeSnapshot || t.routing)?.provider) ? `<div class="task-route">${icon('link')}${e((t.routeSnapshot || t.routing).provider)} <code>${e((t.routeSnapshot || t.routing).model)}</code><span>${e(t.routeSnapshot?.baseUrl || state.routing.baseUrl)}</span></div>` : ''}
-    ${t.checkpointError ? `<p class="route-form-help">${e(t.checkpointError)}</p>` : ''}${t.checkpointId ? `<button class="button" data-action="checkpoint-diff" data-id="${t.checkpointId}">View changes & rollback</button>` : ''}${t.memorySnapshot ? `<details><summary>Project memory used for this run</summary><pre class="report-output">${e(t.memorySnapshot)}</pre></details>` : ''}${t.error ? `<div class="error-box">${icon('close')}<span>${e(t.error)}</span></div>` : ''}
+    ${t.contextMode === 'selected' ? `<div class="task-context-summary"><strong>Focused context</strong>${t.contextPaths.map(p => `<code>${e(p)}</code>`).join('')}</div>` : ''}${t.checkpointError ? `<p class="route-form-help">${e(t.checkpointError)}</p>` : ''}${t.checkpointId ? `<button class="button" data-action="checkpoint-diff" data-id="${t.checkpointId}">View changes & rollback</button>` : ''}${t.memorySnapshot ? `<details><summary>Project memory used for this run</summary><pre class="report-output">${e(t.memorySnapshot)}</pre></details>` : ''}${t.error ? `<div class="error-box">${icon('close')}<span>${e(t.error)}</span></div>` : ''}
     ${t.status === 'approval' ? `<div class="approval-box"><div class="approval-title">${icon('shield')}Review this run</div><p><strong>${e(a.name)}</strong> will receive these instructions and run in <code>${e(project(t.projectId)?.path)}</code>.</p><p>${t.mode === 'edit' ? 'This task permits workspace file changes.' : 'This task is configured for review without file edits.'} ${['omniroute','openrouter'].includes(t.routeSnapshot?.provider) ? 'Model requests go through the gateway endpoint shown above using its configured providers.' : 'Provider usage uses your existing CLI account.'}</p><div class="approval-actions"><button class="button primary" data-action="task-approve" data-id="${t.id}">${icon('check')}Approve & run</button><button class="button" data-action="task-reject" data-id="${t.id}">Decline</button></div></div>` : ''}
     ${t.dependsOnId ? `<button class="dependency" data-task="${t.dependsOnId}">${icon('link')}Depends on ${e(state.tasks.find(item => item.id === t.dependsOnId)?.title)}</button>` : ''}
     <div class="detail-actions">${!t.deliveryId && ['queued', 'failed', 'cancelled', 'done'].includes(t.status) ? `<button class="button ${t.status === 'queued' ? 'primary' : ''}" data-action="task-run" data-id="${t.id}" ${t.stopping ? 'disabled' : ''}>${icon('play')}${t.stopping ? 'Stopping previous run…' : t.status === 'queued' ? 'Run task' : 'Run again'}</button>` : ''}${!finished(t) && t.status !== 'approval' ? `<button class="button danger-text" data-action="task-cancel" data-id="${t.id}">${icon('close')}Cancel task</button>` : ''}<button class="button" data-action="follow-up" data-id="${t.id}">${icon('plus')}Create follow-up</button>${t.usage ? `<span class="cost">${Number(t.usage.input_tokens || 0).toLocaleString()} input · ${Number(t.usage.cached_input_tokens || 0).toLocaleString()} cached · ${Number(t.usage.output_tokens || 0).toLocaleString()} output</span>` : '<span class="cost">Tokens not reported yet</span>'}${Number.isFinite(t.costUsd) ? `<span class="cost">Reported cost: $${t.costUsd.toFixed(4)}</span>` : ''}</div>
@@ -397,6 +400,8 @@ document.addEventListener('click', async event => {
     if (action === 'delivery-revise') return deliveryForm(state.deliveries.find(d => d.id === id));
     if (action === 'delivery-review-scope') return deliveryScope(state.deliveries.find(d => d.id === id));
     if (action === 'delivery-request-changes') return openDialog('Request changes', `<form id="delivery-feedback-form" data-id="${id}"><div class="form-content"><label>What needs to change?<textarea name="feedback" rows="5" required maxlength="10000" autofocus></textarea></label><p class="route-form-help">The next cycle will use this feedback and require a new run approval.</p></div><div class="dialog-footer"><button type="button" class="button" data-action="close-dialog">Cancel</button><button type="submit" class="button primary">Save feedback</button></div></form>`);
+    if (action === 'context-browse') return loadContext(trigger.closest('form'), trigger.dataset.path);
+    if (action === 'context-remove') { const form = trigger.closest('form'); form.contextPicker.selected.delete(trigger.dataset.path); renderContextSelection(form); return; }
     if (action === 'new-ask') return quickAsk();
     if (action === 'checkpoint-new') { await api(`projects/${id}/checkpoint`, {}); await refresh(); return toast('Checkpoint saved.'); }
     if (action === 'checkpoint-diff') return showCheckpoint(id);
@@ -447,12 +452,28 @@ document.addEventListener('click', async event => {
   finally { if (trigger.isConnected) trigger.disabled = false; }
 });
 document.addEventListener('input', event => {
+  if (event.target.id === 'context-filter') renderContextEntries(event.target.form);
   if (event.target.id === 'overview-aim') missionDraft = event.target.value;
   if (event.target.id === 'command-search') renderSearch(event.target.value);
   if (event.target.id === 'search') { query = event.target.value; render(); }
   if (event.target.id === 'model-search') { modelQuery = event.target.value; filterModels(); }
 });
 document.addEventListener('change', async event => {
+  const form = event.target.form;
+  if (form?.id === 'task-form' && event.target.name === 'contextMode') {
+    $('[data-context-browser]', form).hidden = event.target.value !== 'selected';
+    if (event.target.value === 'selected') await loadContext(form, '');
+  }
+  if (form?.id === 'task-form' && event.target.name === 'projectId' && form.contextPicker) {
+    form.contextPicker = null; renderContextSelection(form);
+    if (form.elements.contextMode.value === 'selected') await loadContext(form, '');
+  }
+  if (event.target.matches('[data-context-choice]')) {
+    const selected = form.contextPicker.selected;
+    if (event.target.checked && selected.size >= 20) { event.target.checked = false; return toast('Select at most 20 files or folders.', true); }
+    if (event.target.checked) selected.add(event.target.value); else selected.delete(event.target.value);
+    renderContextSelection(form);
+  }
   if (event.target.name === 'intent' && event.target.closest('#aim-launch-form')) composerIntent = event.target.value;
   if (event.target.name === 'provider' && event.target.form?.id === 'routing-form') {
     const form = event.target.form;
@@ -510,7 +531,7 @@ document.addEventListener('submit', async event => {
     }
     if (form.id === 'comment-form') { await api(`tasks/${form.dataset.id}/comment`, values); $('#comment-text').value = ''; await refresh(); return; }
     let result;
-    if (form.id === 'task-form') result = await api('tasks', { ...values, runNow: values.runNow === 'on', requireTools: values.requireTools === 'on' });
+    if (form.id === 'task-form') result = await api('tasks', { ...values, contextPaths: new FormData(form).getAll('contextPaths'), runNow: values.runNow === 'on', requireTools: values.requireTools === 'on' });
     if (form.id === 'routine-form') result = await api(form.dataset.id ? `routines/${form.dataset.id}/update` : 'routines', { ...values, intervalMinutes: Number(values.intervalMinutes), requireTools: values.requireTools === 'on' });
     if (form.id === 'project-form') result = await api(form.dataset.id ? `projects/${form.dataset.id}/update` : 'projects', values);
     if (form.id === 'workflow-form') {
@@ -660,4 +681,36 @@ async function showCheckpoint(checkpointId) {
   const checkpoint = state.checkpoints.find(c => c.id === checkpointId);
   const diff = await api(`checkpoints/${checkpointId}`);
   openDialog('Changes & rollback', `<div class="form-content"><h3>${e(checkpoint.label)}</h3><p>Restore project files to ${date(checkpoint.at)}. This reverses every change shown, including later manual edits. A recovery checkpoint is saved first. Git HEAD and the real staging index stay unchanged. Ignored files are excluded.</p><pre class="report-output">${e(diff.summary || 'No changes since this checkpoint.')}</pre><pre class="report-output">${e(diff.patch)}</pre></div><div class="dialog-footer"><button class="button" data-action="close-dialog">Close</button>${diff.patch ? `<button class="button danger-text" data-action="checkpoint-restore" data-id="${checkpointId}" data-tree="${e(diff.currentTree)}">Restore this checkpoint</button>` : ''}</div>`, true);
+}
+
+function contextPickerMarkup() {
+  return `<fieldset class="context-picker" data-context-picker><legend>Project context</legend><label>Scope<select name="contextMode"><option value="auto">Automatic · relevant files</option><option value="selected">Selected files & folders</option></select></label><div data-context-browser hidden><p class="route-form-help">Pick up to 20 files or folders. Folder selections include their contents. This guides the agent’s focus; it does not restrict CLI file access.</p><div data-context-selection aria-live="polite"></div><div class="context-browser-top"><button type="button" class="text-button" data-action="context-browse" data-path="">Project root</button><code data-context-location>/</code></div><label class="context-filter">Filter this folder<input id="context-filter" type="search" placeholder="Find a file or folder…"></label><div data-context-entries class="context-entries" aria-live="polite"></div><p class="route-form-help">Hidden files, common generated folders, symlinks and private or binary file types are excluded.</p></div></fieldset>`;
+}
+async function loadContext(form, folder) {
+  const projectId = form.elements.projectId.value;
+  if (!form.contextPicker || form.contextPicker.projectId !== projectId) form.contextPicker = { projectId, selected: new Set(), entries: [] };
+  const picker = form.contextPicker, request = (picker.request || 0) + 1; picker.request = request;
+  $('[data-context-entries]', form).textContent = 'Loading files…';
+  try {
+    const result = await api(`projects/${encodeURIComponent(projectId)}/context?path=${encodeURIComponent(folder)}`);
+    if (!form.isConnected || form.contextPicker !== picker || picker.request !== request) return;
+    Object.assign(picker, result); $('#context-filter', form).value = '';
+    $('[data-context-location]', form).textContent = result.path || '/';
+    renderContextSelection(form); renderContextEntries(form);
+  } catch (error) {
+    if (form.isConnected && form.contextPicker === picker && picker.request === request) $('[data-context-entries]', form).textContent = error.message;
+  }
+}
+function renderContextSelection(form) {
+  const selected = form.contextPicker?.selected || new Set();
+  $('[data-context-selection]', form).innerHTML = `<div class="context-selection-count">${selected.size} / 20 selected</div>${[...selected].map(p => `<span class="context-chip"><code>${e(p)}</code><input type="hidden" name="contextPaths" value="${e(p)}"><button type="button" data-action="context-remove" data-path="${e(p)}" aria-label="Remove ${e(p)}">${icon('close')}</button></span>`).join('')}`;
+  for (const checkbox of $$('[data-context-choice]', form)) checkbox.checked = selected.has(checkbox.value);
+}
+function renderContextEntries(form) {
+  const picker = form.contextPicker;
+  if (!picker) return;
+  const query = $('#context-filter', form).value.toLowerCase();
+  const entries = picker.entries.filter(item => item.name.toLowerCase().includes(query));
+  const parent = picker.path?.includes('/') ? picker.path.slice(0, picker.path.lastIndexOf('/')) : '';
+  $('[data-context-entries]', form).innerHTML = `${picker.path ? `<button type="button" class="context-parent text-button" data-action="context-browse" data-path="${e(parent)}">${icon('arrow')}Up one folder</button>` : ''}${entries.map(item => `<div class="context-entry"><label><input type="checkbox" data-context-choice value="${e(item.path)}" ${picker.selected.has(item.path) ? 'checked' : ''}>${icon(item.kind === 'directory' ? 'folder' : 'file')}<span>${e(item.name)}</span></label>${item.kind === 'directory' ? `<button type="button" class="icon-button" data-action="context-browse" data-path="${e(item.path)}" aria-label="Open ${e(item.name)}">${icon('chevron')}</button>` : ''}</div>`).join('') || '<p class="context-empty">No matching source files or folders.</p>'}${picker.truncated ? '<p class="context-empty">This listing is limited to 300 entries from at most 2,000 scanned names.</p>' : ''}`;
 }
