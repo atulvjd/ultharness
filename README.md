@@ -244,3 +244,19 @@ The OpenClaw bridge uses its dedicated `openclaw` browser profile for status, ta
 To combine all three, connect OpenRouter as a provider inside OmniRoute, select the OmniRoute model/combo for the mission, and attach the OpenClaw connection. Alternatively select OpenRouter directly when you want to bypass the local model router. Ultharness owns the completion loop; the gateways supply model routing and tools.
 
 Desktop users: place restart credentials in `~/Library/Application Support/Ultharness/settings.env` instead of the source checkout’s `.env`. This file is read by the desktop launcher and must stay private.
+
+## Ask, usage, project memory and rollback
+
+The overview composer defaults to **Ask**, which prepares one concise, read-only AI task. Choose **Build** for the full plan/build/check/review/repair mission. Ask tasks still use the installed coding CLI and may read relevant files; the concise-answer instruction is not a hard token limit. The existing run approval applies.
+
+**Token usage** shows reported input, cached input, output and cost across the workspace, projects, missions and tasks. Cached input is included in input totals. Codex turn usage and Claude final usage are normalized; unknown usage/cost is labelled, never estimated as free. Usage updates when the CLI emits its report, not token by token. Previous attempts are retained from this update onward; unavailable older attempt data cannot be reconstructed. This dashboard does not enforce a spending limit.
+
+Edit a project to save up to 4,000 characters of **Project memory**: architecture, conventions, client preferences and known issues. Memory stays in the local database and is sent to the chosen provider on future runs. A task captures memory when submitted; a mission pins it for its approved cycle. Edit this summary deliberately and omit secrets. It supplements project inspection and does not guarantee lower token usage.
+
+**Projects → Save checkpoint** saves tracked and nonignored files in a Git tree without changing HEAD or the real staging index. Edit tasks and missions automatically attempt a checkpoint before their first edits. Projects must point to the root of a Git repository with an existing commit; submodules are unsupported. If automatic saving fails, the task reports that rollback is unavailable and continues. Git ignore rules determine which new files are excluded; checkpoints retain local file contents in Git objects.
+
+Open **Changes & rollback** on a project checkpoint, edit task or live mission to inspect its diff. Restoring reverses all displayed changes, including subsequent manual edits, and first saves a recovery checkpoint. Restore is blocked while runs are active or waiting for approval in that folder, when HEAD changes, or when files change after the preview. Ignored files, HEAD and the real index are left alone. Files staged during a mission can therefore still appear as staged changes after a restore. Restoring invalidates completed delivery acceptance for that folder; verify the restored work again. Checkpoints use local Git storage, not a remote backup or isolated worktree.
+
+## Workspace presentation
+
+The shared UI uses `public/workspace.css` after the base styles to keep navigation, surfaces, typography, forms and responsive layouts consistent across all views. The overview has separate keyboard-accessible Ask/Build choices, a compact team panel and a usage shortcut. Mobile task tables become stacked rows with full titles, agent, status and project details. The Mac packaging allowlist includes the shared stylesheet.
