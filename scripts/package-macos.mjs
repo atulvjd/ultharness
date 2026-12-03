@@ -33,7 +33,7 @@ try {
   mkdirSync(output, { recursive: true });
   rmSync(app, { recursive: true, force: true });
   for (const dir of ['MacOS', 'Resources/app/public', 'Resources/app/desktop', 'Resources/app/scripts', 'Resources/runtime', 'Resources/licenses']) mkdirSync(path.join(contents, dir), { recursive: true });
-  for (const file of ['server.mjs', 'context.mjs', 'checkpoints.mjs', 'usage.mjs', 'preview.mjs', 'delivery.mjs', 'routing.mjs', 'openclaw.mjs', 'scripts/openclaw-mcp.mjs', 'package.json', 'README.md', 'public/index.html', 'public/app.js', 'public/style.css', 'public/workspace.css', 'desktop/server-entry.mjs', 'scripts/aim.mjs']) {
+  for (const file of ['server.mjs', 'integrations.mjs', 'context.mjs', 'checkpoints.mjs', 'usage.mjs', 'preview.mjs', 'delivery.mjs', 'routing.mjs', 'openclaw.mjs', 'scripts/openclaw-mcp.mjs', 'package.json', 'README.md', 'public/index.html', 'public/app.js', 'public/style.css', 'public/workspace.css', 'desktop/server-entry.mjs', 'scripts/aim.mjs']) {
     cpSync(path.join(root, file), path.join(resources, 'app', file));
   }
   cpSync(node, path.join(resources, 'runtime/node'));
@@ -60,7 +60,7 @@ try {
 <key>NSHumanReadableCopyright</key><string>Ultharness</string>
 </dict></plist>`);
   writeFileSync(path.join(contents, 'PkgInfo'), 'APPL????');
-  const cache = path.join(work, 'module-cache'); mkdirSync(cache);
+  const cache = path.join(output, '.swift-module-cache'); mkdirSync(cache, { recursive: true });
   console.log('Compiling native macOS window…');
   run('/usr/bin/xcrun', ['swiftc', '-parse-as-library', '-swift-version', '5', '-O', '-target', `${arch}-apple-macosx${minimum}`, '-module-cache-path', cache, '-framework', 'AppKit', '-framework', 'WebKit', path.join(root, 'desktop/Ultharness.swift'), '-o', path.join(contents, 'MacOS/Ultharness')]);
   const iconset = path.join(work, 'Ultharness.iconset');

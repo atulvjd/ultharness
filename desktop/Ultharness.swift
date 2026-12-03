@@ -35,19 +35,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             webView = WKWebView(frame: .zero, configuration: configuration)
             webView.navigationDelegate = self
             webView.uiDelegate = self
-            webView.underPageBackgroundColor = NSColor(calibratedRed: 0.067, green: 0.075, blue: 0.055, alpha: 1)
-            window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 850), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            webView.underPageBackgroundColor = NSColor(calibratedRed: 0.067, green: 0.09, blue: 0.15, alpha: 1)
+            window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1380, height: 900), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.title = "Ultharness"
             window.minSize = NSSize(width: 760, height: 540)
-            window.backgroundColor = NSColor(calibratedRed: 0.067, green: 0.075, blue: 0.055, alpha: 1)
+            window.backgroundColor = NSColor(calibratedRed: 0.067, green: 0.09, blue: 0.15, alpha: 1)
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.titlebarAppearsTransparent = true
+            window.tabbingMode = .disallowed
             window.contentView = webView
             window.center()
             window.makeKeyAndOrderFront(nil)
             window.setFrameAutosaveName("UltharnessMainWindow")
             NSApp.activate(ignoringOtherApps: true)
-            webView.loadHTMLString("<body style='background:#111214;color:#d0ed91;font:18px -apple-system;padding:60px'>Opening Ultharness…</body>", baseURL: nil)
-            if ProcessInfo.processInfo.environment["ULTHARNESS_DESKTOP_IGNORE_EXISTING"] == "1" { startEngine() }
-            else { findExistingEngine() }
+            webView.loadHTMLString("<body style='background:#141a2b;color:#bddaf4;font:18px -apple-system;padding:60px'>Opening Ultharness…</body>", baseURL: nil)
+            startEngine()
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
                 guard let self, self.baseURL == nil else { return }
                 self.fail("The local engine did not start. Check desktop.log in the app data folder.")
@@ -69,8 +71,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         appMenu.addItem(item("Quit Ultharness", #selector(quit), "q"))
         appItem.submenu = appMenu; bar.addItem(appItem)
         let fileItem = NSMenuItem(); let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(item("Quick Ask…", #selector(newAsk), "n"))
+        fileMenu.addItem(item("New Build Mission…", #selector(newBuild)))
+        fileMenu.addItem(.separator())
         fileMenu.addItem(item("Connect Project Folder…", #selector(connectFolder), "o"))
-        fileMenu.addItem(item("Open Dashboard in Browser", #selector(openBrowser)))
         fileMenu.addItem(item("Open App Data Folder", #selector(openData)))
         fileMenu.addItem(item("Open Desktop Log", #selector(openLog)))
         fileItem.submenu = fileMenu; bar.addItem(fileItem)
@@ -80,10 +84,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         editItem.submenu = editMenu; bar.addItem(editItem)
         let viewItem = NSMenuItem(); let viewMenu = NSMenu(title: "View")
-        viewMenu.addItem(item("Reload Dashboard", #selector(reload), "r"))
+        viewMenu.addItem(item("Overview", #selector(showOverview), "1"))
+        viewMenu.addItem(item("Tasks", #selector(showTasks), "2"))
+        viewMenu.addItem(item("Apps & Gateways", #selector(showIntegrations), "3"))
+        viewMenu.addItem(item("Token Usage", #selector(showUsage), "4"))
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(item("Reload Workspace", #selector(reload), "r"))
         viewItem.submenu = viewMenu; bar.addItem(viewItem)
         let servicesItem = NSMenuItem(); let servicesMenu = NSMenu(title: "Model Services")
-        servicesMenu.addItem(item("Open OmniRoute", #selector(openGateway)))
+        servicesMenu.addItem(item("Model Connections…", #selector(showIntegrations)))
         servicesMenu.addItem(item("Start Installed OmniRoute", #selector(startGateway)))
         servicesMenu.addItem(item("Start Installed Ollama", #selector(startOllama)))
         servicesItem.submenu = servicesMenu; bar.addItem(servicesItem)
@@ -102,23 +111,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         paths += (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin").components(separatedBy: ":")
         env["PATH"] = Array(NSOrderedSet(array: paths)) .compactMap { $0 as? String }.joined(separator: ":")
         return env
-    }
-
-    private func findExistingEngine() {
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:4310/api/state")!)
-        request.timeoutInterval = 2
-        let requiredVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
-            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let agents = json?["agents"] as? [[String: Any]]
-            let serverInfo = json?["server"] as? [String: Any]
-            let matches = (response as? HTTPURLResponse)?.statusCode == 200 && serverInfo?["version"] as? String == requiredVersion && json?["deliveries"] is [[String: Any]] && agents?.contains(where: { $0["id"] as? String == "agent_scout" }) == true
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if matches { self.showDashboard(URL(string: "http://127.0.0.1:4310")!) }
-                else { self.startEngine() }
-            }
-        }.resume()
     }
 
     private func startEngine() {
@@ -161,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func showDashboard(_ url: URL) {
         guard baseURL == nil else { return }
         baseURL = url
-        window.subtitle = ownsEngine ? "Local workspace" : "Connected to your running workspace"
+        window.subtitle = "Private desktop workspace"
         webView.load(URLRequest(url: url))
     }
 
@@ -200,8 +192,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard smoke, baseURL != nil, !smokeFinished else { return }
         smokeFinished = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            webView.evaluateJavaScript("JSON.stringify({title:document.title, heading:document.querySelector('main h1')?.innerText || '', agentCards:document.querySelectorAll('.agent-card').length,deliveryNavigation:!!document.querySelector('nav a[href=\"#deliveries\"]'),connectionsNavigation:!!document.querySelector('nav a[href=\"#connections\"]'),missionNavigation:!!document.querySelector('nav a[href=\"#live\"]')})") { value, error in
-                guard error == nil, let text = value as? String, let bytes = text.data(using: .utf8), let result = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any], result["agentCards"] as? Int == 4, result["deliveryNavigation"] as? Bool == true, result["connectionsNavigation"] as? Bool == true, result["missionNavigation"] as? Bool == true else { self.fail("Native web view smoke test did not render the dashboard."); return }
+            webView.evaluateJavaScript("JSON.stringify({title:document.title, heading:document.querySelector('main h1')?.innerText || '', agentRows:document.querySelectorAll('.mission-team-member').length,glassStyles:!!document.querySelector('link[href=\"/workspace.css\"]')?.sheet,completionRing:!!document.querySelector('.completion-dial svg'),deliveryNavigation:!!document.querySelector('nav a[href=\"#deliveries\"]'),connectionsNavigation:!!document.querySelector('nav a[href=\"#connections\"]'),missionNavigation:!!document.querySelector('nav a[href=\"#live\"]'),integrationsNavigation:!!document.querySelector('nav a[href=\"#integrations\"]')})") { value, error in
+                guard error == nil, let text = value as? String, let bytes = text.data(using: .utf8), let result = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any], (result["agentRows"] as? Int ?? 0) >= 4, result["glassStyles"] as? Bool == true, result["completionRing"] as? Bool == true, result["integrationsNavigation"] as? Bool == true, result["deliveryNavigation"] as? Bool == true, result["connectionsNavigation"] as? Bool == true, result["missionNavigation"] as? Bool == true else { self.fail("Desktop rendering check did not load the complete workspace."); return }
                 try? bytes.write(to: self.dataFolder.appendingPathComponent("smoke-result.json"))
                 webView.takeSnapshot(with: nil) { image, _ in
                     if let tiff = image?.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff), let png = bitmap.representation(using: .png, properties: [:]) { try? png.write(to: self.dataFolder.appendingPathComponent("smoke.png")) }
@@ -219,10 +211,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc private func about() { NSApp.orderFrontStandardAboutPanel(nil) }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func reload() { webView.reload() }
-    @objc private func openBrowser() { if let url = baseURL { NSWorkspace.shared.open(url) } }
+    private func navigate(_ section: String) {
+        guard let base = baseURL else { return }
+        var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        components?.fragment = section
+        if let url = components?.url { webView.load(URLRequest(url: url)) }
+    }
+    @objc private func showOverview() { navigate("overview") }
+    @objc private func showTasks() { navigate("tasks") }
+    @objc private func showIntegrations() { navigate("integrations") }
+    @objc private func showUsage() { navigate("usage") }
+    @objc private func newAsk() { webView.evaluateJavaScript("document.querySelector('[data-action=\"new-ask\"]')?.click()", completionHandler: nil) }
+    @objc private func newBuild() { webView.evaluateJavaScript("document.querySelector('[data-action=\"new-mission\"]')?.click()", completionHandler: nil) }
     @objc private func openData() { NSWorkspace.shared.open(dataFolder) }
     @objc private func openLog() { NSWorkspace.shared.open(dataFolder.appendingPathComponent("desktop.log")) }
-    @objc private func openGateway() { NSWorkspace.shared.open(URL(string: "http://127.0.0.1:20128")!) }
     @objc private func connectFolder() {
         guard let base = baseURL else { return }
         let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.allowsMultipleSelection = false; panel.canCreateDirectories = true; panel.prompt = "Connect Project"
@@ -243,13 +245,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)")!); request.timeoutInterval = 1
         URLSession.shared.dataTask(with: request) { _, response, _ in
             DispatchQueue.main.async {
-                if response != nil { if name == "omniroute" { self.openGateway() }; return }
+                if response != nil { if name == "omniroute" { self.showIntegrations() }; return }
                 let env = self.environment(); let paths = (env["PATH"] ?? "").components(separatedBy: ":")
                 guard let binary = paths.map({ URL(fileURLWithPath: $0).appendingPathComponent(name) }).first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else { self.fail("Install \(name) separately to use this service. The dashboard and local checks work without it."); return }
                 let process = Process(); process.executableURL = binary; process.arguments = arguments; process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
                 var serviceEnv = env; serviceEnv.removeValue(forKey: "OMNIROUTE_API_KEY"); serviceEnv.removeValue(forKey: "OMNIROUTE_BASE_URL"); serviceEnv["OMNIROUTE_SERVER_HOST"] = "127.0.0.1"; serviceEnv["OLLAMA_HOST"] = "127.0.0.1:11434"
                 process.environment = serviceEnv; process.standardOutput = self.log; process.standardError = self.log
-                do { try process.run(); self.services.append(process); if name == "omniroute" { DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.openGateway() } } }
+                do { try process.run(); self.services.append(process); if name == "omniroute" { DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.showIntegrations() } } }
                 catch { self.fail(error.localizedDescription) }
             }
         }.resume()

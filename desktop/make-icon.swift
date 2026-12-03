@@ -8,14 +8,15 @@ for size in [16, 32, 64, 128, 256, 512, 1024] {
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
     let scale = CGFloat(size) / 1024
     let bounds = NSRect(x: 0, y: 0, width: size, height: size)
-    NSColor(calibratedRed: 0.067, green: 0.075, blue: 0.055, alpha: 1).setFill()
+    NSColor(calibratedRed: 0.067, green: 0.09, blue: 0.15, alpha: 1).setFill()
     NSBezierPath(roundedRect: bounds.insetBy(dx: 20 * scale, dy: 20 * scale), xRadius: 220 * scale, yRadius: 220 * scale).fill()
-    NSColor(calibratedRed: 0.82, green: 0.93, blue: 0.44, alpha: 1).setFill()
     let tile = NSRect(x: 110 * scale, y: 148 * scale, width: 804 * scale, height: 728 * scale)
-    NSBezierPath(roundedRect: tile, xRadius: 150 * scale, yRadius: 150 * scale).fill()
+    let tilePath = NSBezierPath(roundedRect: tile, xRadius: 150 * scale, yRadius: 150 * scale)
+    let gradient = NSGradient(starting: NSColor(calibratedRed: 0.56, green: 0.86, blue: 0.94, alpha: 1), ending: NSColor(calibratedRed: 0.72, green: 0.64, blue: 0.92, alpha: 1))!
+    gradient.draw(in: tilePath, angle: -30)
     let font = NSFont.systemFont(ofSize: 530 * scale, weight: .heavy)
     let text = "uh" as NSString
-    let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor(calibratedRed: 0.10, green: 0.14, blue: 0.07, alpha: 1), .kern: -40 * scale]
+    let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor(calibratedRed: 0.10, green: 0.17, blue: 0.26, alpha: 1), .kern: -40 * scale]
     let textSize = text.size(withAttributes: attributes)
     text.draw(at: NSPoint(x: (CGFloat(size) - textSize.width) / 2, y: (CGFloat(size) - textSize.height) / 2 + 12 * scale), withAttributes: attributes)
     NSGraphicsContext.restoreGraphicsState()

@@ -11,11 +11,9 @@ Client project dependencies and external tools must still be available.
 Your API keys, task database, source folders, and model weights are not included.
 
 YOUR WORKSPACE
-If the same browser version is running at http://127.0.0.1:4310, the app
-connects to it, preserving that workspace. Quitting the Mac app leaves that
-separately started server running.
-
-Otherwise (including an older browser server) the Mac app starts its own local server and stores data in:
+Ultharness starts its own bundled local engine inside the Mac application.
+No browser window, separately running server or Terminal command is needed.
+Workspace data is stored in:
   ~/Library/Application Support/Ultharness/workspace
 
 Use File > Connect Project Folder to choose a project. The standalone app's
@@ -23,7 +21,7 @@ initial project is your Documents folder. Its server and schedules stop when
 you quit. Existing project-folder databases are not moved or modified.
 
 MODEL SERVICES
-Codex, Claude, OmniRoute, Ollama, their sign-ins, and local model weights are
+Codex, Claude, Antigravity, OmniRoute, Ollama, their sign-ins, and local model weights are
 separate installations. The Model Services menu can start installed OmniRoute
 or Ollama. Services started by this app stop when the app quits. Services that
 were already running stay running.
@@ -32,7 +30,6 @@ For a gateway key that survives standalone app restarts, create:
   ~/Library/Application Support/Ultharness/settings.env
 with OMNIROUTE_API_KEY and, optionally, OMNIROUTE_BASE_URL. Keep that file
 private. The key form in Model routing otherwise stores keys for the session.
-The running-browser connection uses that server's existing settings instead.
 
 SIGNING
 This is an ad-hoc signed local build, not an Apple-notarized distribution.
@@ -53,9 +50,22 @@ Connections can be reference links/files or separately configured MCP read tools
 A saved reference is not an authenticated service connection.
 
 ONE AIM, LIVE WORK
-Click Start with an aim, enter the goal and references, choose a project folder,
+Choose Build, enter the goal and references, choose a project folder,
 and Start & watch live. The app plans standards, builds, verifies, reviews and
 repairs within your selected limit. Live workspace shows actual output.
 Live site preview reloads static/built HTML as files change; it does not start
 framework development servers. You can stop the cycle at any time. Passing
 work waits for your final acceptance. Account and tool availability still matter.
+
+DESKTOP SHORTCUTS
+Command-N: Quick Ask
+Command-O: Connect Project Folder
+Command-1: Overview
+Command-2: Tasks
+Command-3: Apps & Gateways
+Command-4: Token Usage
+
+Use Apps & Gateways to save model connections or use an installed coding app.
+The application includes the frosted-glass interface, focused context picker,
+project memory, usage tracking and Git checkpoints. Freebuff setup is listed;
+automated Freebuff runs are not available.
