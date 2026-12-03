@@ -2,10 +2,11 @@ const count = value => Number.isFinite(value) && value >= 0 ? value : 0;
 export function normalizeUsage(usage, provider = 'codex') {
   if (!usage || typeof usage !== 'object') return null;
   const claude = provider === 'claude';
+  const antigravity = provider === 'antigravity';
   if (!['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].some(k => Number.isFinite(usage[k]))) return null;
   return {
-    input_tokens: count(usage.input_tokens) + (claude ? count(usage.cache_read_input_tokens) + count(usage.cache_creation_input_tokens) : 0),
-    cached_input_tokens: count(claude ? usage.cache_read_input_tokens : usage.cached_input_tokens),
+    input_tokens: count(usage.input_tokens) + (claude ? count(usage.cache_read_input_tokens) + count(usage.cache_creation_input_tokens) : antigravity ? count(usage.cache_read_tokens) : 0),
+    cached_input_tokens: count(claude ? usage.cache_read_input_tokens : antigravity ? usage.cache_read_tokens : usage.cached_input_tokens),
     output_tokens: count(usage.output_tokens)
   };
 }

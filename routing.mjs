@@ -49,8 +49,8 @@ export async function discoverModels(baseUrl, apiKey = '') {
 
 export function routingEnvironment(kind, route, apiKey = '', env = process.env) {
   const result = { ...env, NO_COLOR: '1' };
-  if (!['omniroute', 'openrouter'].includes(route?.provider)) return result;
-  if (kind === 'codex') result[route.provider === 'openrouter' ? 'ULTHARNESS_OPENROUTER_KEY' : 'ULTHARNESS_OMNIROUTE_KEY'] = apiKey || 'local';
+  if (!['omniroute', 'openrouter', 'compatible'].includes(route?.provider)) return result;
+  if (kind === 'codex') result[route.provider === 'openrouter' ? 'ULTHARNESS_OPENROUTER_KEY' : route.provider === 'compatible' ? 'ULTHARNESS_COMPATIBLE_KEY' : 'ULTHARNESS_OMNIROUTE_KEY'] = apiKey || 'local';
   if (kind === 'claude') Object.assign(result, {
     ANTHROPIC_BASE_URL: normalizeBaseUrl(route.baseUrl).replace(/\/v1$/, ''),
     ANTHROPIC_AUTH_TOKEN: apiKey || 'local', ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: route.model,

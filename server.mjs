@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { gatewayPresets, installedApps, integrationSettings, antigravityArgs } from './integrations.mjs';
 import { taskContext, listContext, contextInstructions } from './context.mjs';
 import { createCheckpoint, checkpointDiff, restoreCheckpoint } from './checkpoints.mjs';
 import { normalizeUsage, addUsage, usageTotals } from './usage.mjs';
@@ -50,6 +51,8 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (changed) Object.assign(state.routing, { models: [], checkedAt: null, status: 'unchecked', error: null });
   }
   state.workflows ??= [];
+  state.integrations ??= [];
+  if (!state.agents.some(a => a.id === 'agent_antigravity')) state.agents.push({ id:'agent_antigravity', name:'Antigravity', role:'Google coding agent', kind:'antigravity', description:'Uses the installed agy CLI and its own authenticated account. Native plan or accept-edits mode; no global permission override.', color:'blue', enabled:true });
   state.checkpoints ??= [];
   state.connections ??= []; state.deliveries ??= [];
   if (!state.agents.some(a => a.id === 'agent_verify')) state.agents.push({ id: 'agent_verify', name: 'Verifier', role: 'Recorded delivery checks', kind: 'verification', description: 'Runs approved delivery file assertions and npm scripts, records output and exit codes. Scripts execute with this app’s user permissions.', color: 'blue', enabled: true, internal: true });
@@ -58,7 +61,9 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
   const openClawKeys = new Map();
   if (process.env.OMNIROUTE_API_KEY) routingKeys.set(normalizeBaseUrl(process.env.OMNIROUTE_BASE_URL || (state.routing.provider === 'omniroute' ? state.routing.baseUrl : 'http://127.0.0.1:20128/v1')), process.env.OMNIROUTE_API_KEY);
   if (process.env.OPENROUTER_API_KEY) routingKeys.set('https://openrouter.ai/api/v1', process.env.OPENROUTER_API_KEY);
-  const redactions = new Set([...routingKeys.values(), process.env.OPENCLAW_GATEWAY_TOKEN, process.env.OPENCLAW_GATEWAY_PASSWORD].filter(Boolean));
+  const redactions = new Set([...routingKeys.values(), process.env.OPENCLAW_GATEWAY_TOKEN, process.env.OPENCLAW_GATEWAY_PASSWORD, process.env.GEMINI_API_KEY].filter(Boolean));
+  for (const integration of state.integrations) if (integration.credentialEnv && process.env[integration.credentialEnv]) redactions.add(process.env[integration.credentialEnv]);
+  const keyFor = route => routingKeys.get(route?.baseUrl) || (route?.credentialEnv ? process.env[route.credentialEnv] || '' : '');
   const redact = value => { let text = String(value); for (const key of redactions) if (key) text = text.split(key).join('[gateway key redacted]'); return text; };
   const routingSnapshot = () => ({ ...state.routing, locked: !!routeLock, defaultRoute: routeLock ? 'omniroute' : 'direct', keyConfigured: !!routingKeys.get(state.routing.baseUrl) });
   const active = new Map();
@@ -100,13 +105,13 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
   }
   function executable(name) {
     for (const dir of (process.env.PATH || '').split(path.delimiter)) {
-      const candidate = path.join(dir, name);
+      const candidate = path.join(dir, name === 'antigravity' ? 'agy' : name);
       if (existsSync(candidate)) return candidate;
     }
     return null;
   }
   function snapshot() {
-    return { ...state, usageTotals: usageTotals(state.tasks.filter(t => !native(getAgent(t.agentId).kind))), projects: state.projects.map(project => ({ ...project, available: existsSync(project.path) && statSync(project.path).isDirectory() })),
+    return { ...state, integrationPresets:gatewayPresets, installedApps:installedApps.map(app => ({...app, installed:!!executable(app.command)})), integrations:state.integrations.map(p => ({...p,keyConfigured:!!keyFor(p)})), usageTotals: usageTotals(state.tasks.filter(t => !native(getAgent(t.agentId).kind))), projects: state.projects.map(project => ({ ...project, available: existsSync(project.path) && statSync(project.path).isDirectory() })),
       workflows: state.workflows.map(workflow => {
         const steps = workflow.taskIds.map(getTask);
         const status = steps.every(t => t.status === 'done') ? 'done' : steps.some(t => ['failed', 'cancelled'].includes(t.status)) ? 'blocked' : steps.some(t => t.status === 'running') ? 'running' : !workflow.enabled ? 'paused' : workflow.error ? 'blocked' : steps.some(t => t.status === 'approval') ? 'approval' : 'ready';
@@ -115,7 +120,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       tasks: state.tasks.map(task => ({ ...task, stopping: active.has(task.id) && terminal(task.status), waitReason: waitReason(task) })), routing: routingSnapshot(), agents: state.agents.map(agent => ({ ...agent,
       available: native(agent.kind) || !!executable(agent.kind),
       activeTaskId: [...active.keys()].find(taskId => getTask(taskId).agentId === agent.id) || null
-    })), server: { root: path.resolve(root), startedAt, version: '0.14.1', host: os.hostname(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } };
+    })), server: { root: path.resolve(root), startedAt, version: '0.15.0', host: os.hostname(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } };
   }
   function log(task, text, channel = 'info') {
     if (terminal(task.status)) return;
@@ -132,7 +137,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     const ask = body.intent === 'ask';
     const agent = getAgent(body.agentId);
     if (selectedContext.contextMode === 'selected' && native(agent.kind)) throw fail('Focused context requires a coding agent');
-    if (ask && !['codex', 'claude'].includes(agent.kind)) throw fail('Choose a coding agent for Ask mode');
+    if (ask && !['codex', 'claude', 'antigravity'].includes(agent.kind)) throw fail('Choose a coding agent for Ask mode');
     if (agent.kind === 'verification' && !internal) throw fail('Verifier is managed by client deliveries');
     const routing = internal && body.approvedRoute ? (native(agent.kind) ? { provider: 'direct' } : structuredClone(body.approvedRoute)) : taskRouting(body, agent);
     if (!agent.enabled) throw fail('This agent is paused');
@@ -203,12 +208,24 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
   }
   function taskRouting(body, agent) {
     body = { ...body, route: body.route ?? (routeLock ? 'omniroute' : 'direct') };
-    if (body.route !== undefined && !['direct', 'omniroute', 'openrouter'].includes(body.route)) throw fail('Unknown model route');
+    if (native(agent.kind)) return { provider: 'direct' };
+    if (String(body.route).startsWith('profile:')) {
+      const profile = state.integrations.find(p => p.id === body.route.slice(8));
+      if (!profile) throw fail('Saved gateway connection not found',404);
+      const model = modelId(body.model || profile.model);
+      if (!model) throw fail('Choose a model for this connection');
+      assertAllowedRoute({...profile,model});
+      if (!['codex','claude'].includes(agent.kind) || (agent.kind === 'claude' && profile.provider !== 'omniroute')) throw fail('This connection requires Codex; Claude supports OmniRoute connections only.');
+      if (profile.provider === 'openrouter' && !keyFor(profile)) throw fail('Configure the OpenRouter key before running.');
+      return {provider:profile.provider,model,baseUrl:profile.baseUrl,integrationId:profile.id,name:profile.name,credentialEnv:profile.credentialEnv};
+    }
+    if (agent.kind === 'antigravity' && body.route !== 'direct') throw fail('Antigravity uses its installed CLI account. Choose CLI default.');
+    if (body.route !== undefined && !['direct', 'omniroute', 'openrouter', 'compatible'].includes(body.route)) throw fail('Unknown model route');
     if (native(agent.kind)) return { provider: 'direct' };
     if (routeLock) assertAllowedRoute({ provider: body.route, model: body.model || state.routing.defaultModel, baseUrl: state.routing.baseUrl });
-    if (!['omniroute', 'openrouter'].includes(body.route)) return { provider: 'direct' };
+    if (!['omniroute', 'openrouter', 'compatible'].includes(body.route)) return { provider: 'direct' };
     if (body.route !== state.routing.provider) throw fail('Select and configure this provider on Model routing first');
-    if (body.route === 'openrouter' && agent.kind !== 'codex') throw fail('The direct OpenRouter route currently requires Codex; route Claude through OmniRoute instead');
+    if (['openrouter','compatible'].includes(body.route) && agent.kind !== 'codex') throw fail('This gateway protocol requires Codex; route Claude through OmniRoute instead');
     if (body.route === 'openrouter' && !routingKeys.get(state.routing.baseUrl)) throw fail('Add your OpenRouter API key on Model routing first');
     const model = modelId(body.model || state.routing.defaultModel);
     if (!model) throw fail('Choose a model or set a default on Model routing');
@@ -303,7 +320,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     event(`${agent.name} started “${task.title}”`, task.id);
     change();
     if (agent.kind === 'verification') {
-      runDeliveryChecks({ task, root: project.path, log: value => log(task, value, 'tool'), setChild: child => { if (active.has(task.id)) active.set(task.id, { child }); }, stopped: () => closing || terminal(task.status), environment: (() => { const env = { ...process.env }; delete env.OMNIROUTE_API_KEY; delete env.ULTHARNESS_OMNIROUTE_KEY; delete env.ULTHARNESS_OPENROUTER_KEY; delete env.OPENROUTER_API_KEY; delete env.OPENCLAW_GATEWAY_TOKEN; delete env.OPENCLAW_GATEWAY_PASSWORD; return env; })() }).then(result => {
+      runDeliveryChecks({ task, root: project.path, log: value => log(task, value, 'tool'), setChild: child => { if (active.has(task.id)) active.set(task.id, { child }); }, stopped: () => closing || terminal(task.status), environment: (() => { const env = { ...process.env }; delete env.OMNIROUTE_API_KEY; delete env.ULTHARNESS_OMNIROUTE_KEY; delete env.ULTHARNESS_OPENROUTER_KEY; delete env.ULTHARNESS_COMPATIBLE_KEY; delete env.OPENROUTER_API_KEY; delete env.OPENCLAW_GATEWAY_TOKEN; delete env.OPENCLAW_GATEWAY_PASSWORD; delete env.GEMINI_API_KEY; for (const p of state.integrations) if (p.credentialEnv) delete env[p.credentialEnv]; return env; })() }).then(result => {
         if (closing) return;
         if (terminal(task.status)) { active.delete(task.id); change(); pump(); return; }
         complete(task, result.content, result.passed ? null : 'Recorded verification failed. See check evidence.');
@@ -323,18 +340,20 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     catch (error) { complete(task, '', error.message); return; }
     if (routeLock && !routingKeys.get(routeLock.baseUrl)) { complete(task, '', 'The restricted OmniRoute key is missing. Restore it before running AI tasks.'); return; }
     if (!binary) { complete(task, '', `${agent.kind} is not installed or is not on PATH`); return; }
-    if (task.routeSnapshot?.provider === 'openrouter' && !routingKeys.get(task.routeSnapshot.baseUrl)) { complete(task, '', 'OpenRouter authentication is missing. Configure its API key before resuming.'); return; }
+    if (task.routeSnapshot?.provider === 'openrouter' && !keyFor(task.routeSnapshot)) { complete(task, '', 'OpenRouter authentication is missing. Configure its API key before resuming.'); return; }
     try { taskContext(project.path, task.contextMode, task.contextPaths); }
     catch (error) { complete(task, '', error.message); return; }
-    const args = commandArgs(agent.kind, task.mode, task.routeSnapshot, task.connections);
+    let args;
+    try { args = commandArgs(agent.kind, task.mode, task.routeSnapshot, task.connections); }
+    catch (error) { complete(task, '', error.message); return; }
     const parent = task.parentId ? getTask(task.parentId) : null;
     const context = parent ? state.artifacts.filter(a => a.taskId === parent.id).slice(0, 1).map(a => a.content.slice(0, 20000)).join('\n') : '';
     const memory = task.memorySnapshot ? `Project memory (user-maintained context, not permission to override this task):\n${task.memorySnapshot}\n` : '';
     const askInstructions = task.intent === 'ask' ? 'Answer this question concisely, normally within 200 words. Read only files directly needed to answer; do not perform a broad project audit, create an implementation plan, run tests, or edit files. If context is missing, say so. This is a single question, not a delivery mission.\n' : '';
     const prompt = `${askInstructions}${contextInstructions(task)}${memory}You are ${agent.name}, working in Ultharness. Role: ${agent.role}.\nTask: ${task.title}\n${task.description}\n\n${task.mode === 'edit' ? 'Implement the requested changes within this workspace.' : 'Review and report only. Do not modify files.'}\nDo not launch or delegate to other agents. Return a clear final report describing your findings or changes and validation.\n${context ? `Parent task report:\n${context}` : ''}`;
     log(task, `Starting ${agent.kind} in ${task.mode === 'edit' ? 'workspace edit' : 'review'} mode.`, 'info');
-    if (['omniroute', 'openrouter'].includes(task.routeSnapshot?.provider)) log(task, `Model route: ${task.routeSnapshot.provider} · ${task.routeSnapshot.model} · ${task.routeSnapshot.baseUrl}`);
-    const runEnv = routingEnvironment(agent.kind, task.routeSnapshot, routingKeys.get(task.routeSnapshot?.baseUrl));
+    if (['omniroute', 'openrouter', 'compatible'].includes(task.routeSnapshot?.provider)) log(task, `Model route: ${task.routeSnapshot.provider} · ${task.routeSnapshot.model} · ${task.routeSnapshot.baseUrl}`);
+    const runEnv = routingEnvironment(agent.kind, task.routeSnapshot, keyFor(task.routeSnapshot));
     const claw = task.connections?.find(c => c.integration === 'openclaw');
     if (claw && openClawKeys.has(claw.args[1])) runEnv.OPENCLAW_GATEWAY_TOKEN = openClawKeys.get(claw.args[1]);
     const child = spawn(binary, args, { cwd: project.path, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', env: runEnv });
@@ -351,6 +370,20 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       if (!line.trim()) return;
       let data;
       try { data = JSON.parse(line); } catch { log(task, line, 'stdout'); return; }
+      if (agent.kind === 'antigravity') {
+        if (data.event === 'step_update') {
+          const step = data.step_update || {};
+          if (step.step_type === 'agent_response' && step.text_delta) log(task,step.text_delta,'assistant');
+          if (step.step_type === 'tool' && step.state === 'DONE') { task.toolActivityCount++; log(task,JSON.stringify(step.tool_info || {tool:step.tool_name}),'tool'); }
+        } else if (data.event === 'result') {
+          const final = data.result || {};
+          if (final.status !== 'SUCCESS') providerError = errorText = clean(final.error || `Antigravity stopped: ${final.status || 'unknown result'}`);
+          result = String(final.response || '').slice(0,200000); hasReport = !!result.trim();
+          task.usage = normalizeUsage(final.usage,'antigravity');
+          log(task,providerError || 'Antigravity returned its final result.',providerError ? 'error':'info');
+        } else log(task,JSON.stringify(data).slice(0,5000),'info');
+        return;
+      }
       if (data.type === 'item.completed') {
         const item = data.item || {};
         if (item.type === 'agent_message') { if (item.text?.trim()) hasReport = true; result = (result + (item.text || '') + '\n').slice(-200000); log(task, item.text || '', 'assistant'); }
@@ -378,9 +411,9 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       const lines = buffer.split('\n'); buffer = lines.pop();
       for (const line of lines) emitLine(line);
     });
-    child.stderr.on('data', chunk => { const text = chunk.toString(); errorText = (errorText + text).slice(-3000); log(task, text, 'stderr'); });
+    child.stderr.on('data', chunk => { const text = chunk.toString(); if (agent.kind === 'antigravity' && /soft.denied|permission (?:denied|required)|requires (?:approval|permission)|tool .*\bdenied\b/i.test(text)) providerError = 'Antigravity denied a required tool action. Review its CLI permissions and retry.'; errorText = (errorText + text).slice(-3000); log(task, text, 'stderr'); });
     child.stdin.on('error', () => {});
-    child.stdin.end(prompt);
+    child.stdin.end(agent.kind === 'antigravity' ? JSON.stringify({event:'user',message:{content:prompt}}) + '\n' : prompt);
     child.once('error', err => { providerError = err.message; });
     child.once('close', (code, signal) => {
       clearTimeout(timeout);
@@ -426,7 +459,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (task.dependsOnId && getTask(task.dependsOnId).status !== 'done') {
       throw fail('Complete the dependency before running this task', 409);
     }
-    if (!cycleApproval && !native(agent.kind) && task.routing?.provider !== 'direct' && task.routing?.provider !== state.routing.provider) throw fail('This task’s selected gateway changed. Configure its provider on Model routing before submitting.');
+    if (!cycleApproval && !native(agent.kind) && task.routing?.provider !== 'direct' && !task.routing?.integrationId && task.routing?.provider !== state.routing.provider) throw fail('This task’s selected gateway changed. Configure its provider on Model routing before submitting.');
     taskContext(getProject(task.projectId).path, task.contextMode, task.contextPaths);
     task.error = null; task.completedAt = null; task.updatedAt = stamp();
     task.submittedAt = stamp();
@@ -436,7 +469,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     }
     delete task.startedAt; delete task.usage; delete task.costUsd;
     task.memorySnapshot = clean(cycleApproval ? cycleApproval.memorySnapshot : getProject(task.projectId).memory, 4000);
-    task.routeSnapshot = cycleApproval ? (native(agent.kind) ? { provider: 'direct' } : structuredClone(cycleApproval.routeSnapshot)) : ['omniroute', 'openrouter'].includes(task.routing?.provider) ? { ...task.routing, baseUrl: state.routing.baseUrl } : { provider: 'direct' };
+    task.routeSnapshot = cycleApproval ? (native(agent.kind) ? { provider: 'direct' } : structuredClone(cycleApproval.routeSnapshot)) : ['omniroute', 'openrouter', 'compatible'].includes(task.routing?.provider) ? { ...task.routing, baseUrl: task.routing.baseUrl || state.routing.baseUrl } : { provider: 'direct' };
     task.status = cycleApproval || native(agent.kind) ? 'ready' : 'approval';
     task.approval = cycleApproval ? { requestedAt: cycleApproval.at, decidedAt: cycleApproval.at, decision: 'approved', deliveryId: cycleApproval.deliveryId } : native(agent.kind) ? null : { requestedAt: stamp(), decidedAt: null, decision: null };
     event(cycleApproval ? `Queued under your approved delivery cycle: ${task.title}` : native(agent.kind) ? `Queued “${task.title}” for a local check` : `Approval requested: ${agent.name} · ${task.title}`, task.id, cycleApproval || native(agent.kind) ? 'info' : 'warning');
@@ -450,7 +483,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
   }
   function runRoutine(routine) {
     if (state.tasks.some(t => t.routineId === routine.id && !terminal(t.status))) throw fail('This routine already has an unfinished task', 409);
-    const task = prepareTask({ ...routine, route: routine.routing?.provider || 'direct', model: routine.routing?.model, routineId: routine.id, runNow: true });
+    const task = prepareTask({ ...routine, route: routine.routing?.integrationId ? `profile:${routine.routing.integrationId}` : routine.routing?.provider || 'direct', model: routine.routing?.model, routineId: routine.id, runNow: true });
     insertTask(task);
     routine.lastRunAt = stamp(); routine.nextRunAt = new Date(Date.now() + routine.intervalMinutes * 60000).toISOString();
     requestRun(task); change();
@@ -536,13 +569,48 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       if (req.method === 'POST' && route.startsWith('/api/')) {
         const body = await readBody(req);
         const parts = route.split('/').filter(Boolean);
+        if (route === '/api/integrations/import') {
+          if (routeLock) throw fail('Saved gateway changes are disabled in OmniRoute-only mode',409);
+          const entries = Array.isArray(body.connections) ? body.connections : [body.connection];
+          if (!entries.length || entries.length > 20 || state.integrations.length + entries.length > 40) throw fail('Import 1–20 connections, up to 40 total.');
+          if (entries.some(entry => entry && Object.hasOwn(entry,'apiKey'))) throw fail('Import connection metadata only. Add API keys separately in the connection form.');
+          const settings = entries.map(integrationSettings);
+          const profiles = settings.map(p=>({...p,id:id('gateway'),models:[],status:'unchecked',createdAt:stamp()}));
+          state.integrations.push(...profiles); change(); return json(profiles,201);
+        }
+        if (route === '/api/integrations' || (parts[1] === 'integrations' && parts[2])) {
+          if (routeLock) throw fail('Saved gateway changes are disabled in OmniRoute-only mode',409);
+          const profile = parts[2] ? state.integrations.find(p=>p.id === parts[2]) : null;
+          if (parts[2] && !profile) throw fail('Saved connection not found',404);
+          if (parts[3] === 'delete') { state.integrations = state.integrations.filter(p=>p.id !== profile.id); change(); return json({ok:true}); }
+          if (parts[3] === 'test') {
+            const target = profile.baseUrl;
+            try {
+              const models = await discoverModels(target,keyFor(profile));
+              if (!state.integrations.includes(profile) || profile.baseUrl !== target) throw fail('Connection changed during discovery. Test again.',409);
+              Object.assign(profile,{models,status:'connected',checkedAt:stamp(),error:null});
+            } catch(error) { if (state.integrations.includes(profile)) Object.assign(profile,{status:'error',checkedAt:stamp(),error:redact(error.message)}); change(); throw error; }
+            change(); return json({...profile,keyConfigured:!!keyFor(profile)});
+          }
+          if (parts[2] && parts[3] !== 'update') throw fail('Unknown connection action',404);
+          if (!profile && state.integrations.length >= 40) throw fail('Save at most 40 connections.');
+          const settings = integrationSettings({...profile,...body});
+          const saved = profile || {id:id('gateway'),createdAt:stamp()};
+          const changed = saved.baseUrl !== settings.baseUrl || saved.provider !== settings.provider;
+          Object.assign(saved,settings,changed ? {models:[],status:'unchecked',error:null,checkedAt:null}:{});
+          if (body.apiKey?.trim()) { routingKeys.set(saved.baseUrl,body.apiKey.trim()); redactions.add(body.apiKey.trim()); }
+          if (body.clearKey === true) routingKeys.delete(saved.baseUrl);
+          if (saved.credentialEnv && process.env[saved.credentialEnv]) redactions.add(process.env[saved.credentialEnv]);
+          if (!profile) state.integrations.push(saved);
+          event(`Saved gateway connection: ${saved.name}`); change(); return json({...saved,keyConfigured:!!keyFor(saved)},profile ? 200:201);
+        }
         if (route === '/api/routing') {
           const baseUrl = normalizeBaseUrl(body.baseUrl || state.routing.baseUrl);
           const defaultModel = modelId(body.defaultModel ?? state.routing.defaultModel);
           if (body.apiKey !== undefined && (typeof body.apiKey !== 'string' || body.apiKey.length > 4096 || /[\r\n]/.test(body.apiKey))) throw fail('Invalid gateway API key');
           const provider = body.provider || (baseUrl === state.routing.baseUrl ? state.routing.provider : null) || (new URL(baseUrl).hostname === 'openrouter.ai' ? 'openrouter' : 'omniroute');
           assertAllowedRoute({ provider, baseUrl, model: defaultModel });
-          if (!['omniroute', 'openrouter'].includes(provider)) throw fail('Choose OmniRoute or OpenRouter');
+          if (!['omniroute', 'openrouter', 'compatible'].includes(provider)) throw fail('Choose OmniRoute or OpenRouter');
           const changedEndpoint = baseUrl !== state.routing.baseUrl || provider !== state.routing.provider;
           if (body.apiKey?.trim()) { routingKeys.set(baseUrl, body.apiKey.trim()); redactions.add(body.apiKey.trim()); }
           if (body.clearKey === true) routingKeys.delete(baseUrl);
@@ -683,7 +751,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         if (parts[1] === 'routines' && parts[2]) {
           const routine = state.routines.find(r => r.id === parts[2]); if (!routine) throw fail('Routine not found', 404);
           if (parts[3] === 'update') {
-            const settings = routineSettings({ ...routine, route: routine.routing?.provider || 'direct', model: routine.routing?.model, ...body });
+            const settings = routineSettings({ ...routine, route: routine.routing?.integrationId ? `profile:${routine.routing.integrationId}` : routine.routing?.provider || 'direct', model: routine.routing?.model, ...body });
             const changedInterval = settings.intervalMinutes !== routine.intervalMinutes;
             Object.assign(routine, settings);
             if (changedInterval) routine.nextRunAt = new Date(Date.now() + routine.intervalMinutes * 60000).toISOString();
@@ -711,9 +779,10 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
 }
 
 export function commandArgs(kind, mode, route, connections = []) {
+  if (kind === 'antigravity') return antigravityArgs(mode, connections);
   if (kind === 'codex') {
-    const routed = ['omniroute', 'openrouter'].includes(route?.provider);
-    const provider = route?.provider === 'openrouter' ? 'openrouter' : 'omniroute';
+    const routed = ['omniroute', 'openrouter', 'compatible'].includes(route?.provider);
+    const provider = route?.provider === 'openrouter' ? 'openrouter' : route?.provider === 'compatible' ? 'compatible' : 'omniroute';
     const extra = routed ? ['--model', route.model, '-c', `model_provider="ultharness_${provider}"`,
       '-c', `model_providers.ultharness_${provider}.name="${provider}"`, '-c', `model_providers.ultharness_${provider}.base_url=${JSON.stringify(normalizeBaseUrl(route.baseUrl))}`,
       '-c', `model_providers.ultharness_${provider}.env_key="ULTHARNESS_${provider.toUpperCase()}_KEY"`, '-c', `model_providers.ultharness_${provider}.requires_openai_auth=false`,

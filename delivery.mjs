@@ -119,7 +119,7 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
     const title = text(body.title, 160), brief = text(body.brief, 16000);
     if (!title || !brief) throw bad('Add a project title and client brief');
     getProject(body.projectId);
-    for (const agentId of [body.builderId, body.reviewerId]) if (!['codex', 'claude'].includes(getAgent(agentId).kind)) throw bad('Choose a coding agent for building and reviewing');
+    for (const agentId of [body.builderId, body.reviewerId]) if (!['codex', 'claude', 'antigravity'].includes(getAgent(agentId).kind)) throw bad('Choose a coding agent for building and reviewing');
     if (!Array.isArray(body.criteria) || !body.criteria.length || body.criteria.length > 30 || body.criteria.some(c => typeof c !== 'string' || !c.trim() || c.length > 1000)) throw bad('Provide 1–30 specific acceptance criteria, one per line');
     if (!Array.isArray(body.checks) || !body.checks.length || body.checks.length > 12) throw bad('Add 1–12 automated checks');
     if (!Array.isArray(body.connectionIds || []) || (body.connectionIds || []).length > 20) throw bad('Choose at most 20 connections');
@@ -128,6 +128,7 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
       if (!c) throw bad('A selected connection is missing or disabled');
       return clone(c);
     });
+    if (connections.some(c => c.kind === 'mcp') && [body.builderId,body.reviewerId].some(agentId => getAgent(agentId).kind === 'antigravity')) throw bad('Antigravity uses its own tools; remove Ultharness connections for this delivery.');
     if (new Set(connections.filter(c => c.integration === 'openclaw').map(c => c.args[1])).size > 1) throw bad('Select a single OpenClaw gateway per mission');
     const persistent = body.runPolicy === 'persistent';
     const maxRepairs = Number(body.maxRepairs ?? (persistent ? 100 : 2));
@@ -150,7 +151,9 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
     if (!aim) throw bad('Describe your aim first');
     const project = getProject(body.projectId);
     if (state.deliveries.some(d => d.projectId === project.id && [...liveStates, 'awaiting_acceptance'].includes(d.status))) throw bad('Finish or stop the current delivery in this project first', 409);
-    const runners = state.agents.filter(a => ['codex','claude'].includes(a.kind) && a.enabled && executable(a.kind));
+    const runners = state.agents.filter(a => ['codex','claude','antigravity'].includes(a.kind) && a.enabled && executable(a.kind));
+    if (body.builderId && !runners.some(a => a.id === body.builderId)) throw bad('The selected builder is unavailable. Install and enable it first.');
+    if (body.reviewerId && !runners.some(a => a.id === body.reviewerId)) throw bad('The selected reviewer is unavailable. Install and enable it first.');
     const builder = runners.find(a => a.id === body.builderId) || runners.find(a => a.kind === 'codex') || runners[0];
     if (!builder) throw bad('Install and enable Codex or Claude before starting');
     const reviewer = runners.find(a => a.id === body.reviewerId) || builder;
@@ -190,7 +193,7 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
     const description = `${scope(delivery)}\n${planning ? planInstructions : reviewing ? reviewFormat : checking ? 'Execute the approved file assertions and npm verification scripts. Record exit status and output.' : 'Create a short implementation plan, then complete the requested deliverable in this project folder. Continue from existing work and saved evidence. Resolve routine implementation choices yourself. If a repair repeats a failed approach, diagnose the cause and change the approach; do not repeat the same edits blindly. Inspect the existing code first. Keep the work coherent and usable. Finish with changed files, checks, remaining issues, and local run instructions.'}\n${delivery.feedback ? `\nPREVIOUS CHECK/REVIEW FEEDBACK — address every failure:\n${delivery.feedback}` : ''}`;
     const task = prepareTask({ title: `${planning ? 'Plan' : reviewing ? 'Review' : checking ? 'Verify' : delivery.repairs ? 'Repair' : 'Build'}: ${delivery.title}`, description, projectId: delivery.projectId,
       agentId, deliveryCheck: checking, mode: phase === 'building' ? 'edit' : 'review', requireTools: !checking,
-      route: delivery.routing.provider, model: delivery.routing.model, approvedRoute: delivery.approval.routeSnapshot, priority: 'high' });
+      route: delivery.routing.integrationId ? `profile:${delivery.routing.integrationId}` : delivery.routing.provider, model: delivery.routing.model, approvedRoute: delivery.approval.routeSnapshot, priority: 'high' });
     // Delivery prompts are intentionally longer than ordinary task notes.
     task.description = description;
     task.deliveryId = delivery.id; task.deliveryPhase = phase;
@@ -216,8 +219,8 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
     }
     if (state.deliveries.some(d => d.id !== delivery.id && d.projectId === delivery.projectId && [...liveStates, 'awaiting_acceptance'].includes(d.status))) throw bad('Another delivery is using this project', 409);
     if (delivery.repairLimitReached) throw bad('Repair limit reached. Save a revised brief to start another cycle', 409);
-    if (delivery.routing.provider !== 'direct' && delivery.routing.provider !== (state.routing.provider || 'omniroute')) throw bad('Configure the brief’s selected provider on Model routing before approving this cycle');
-    delivery.approval = { memorySnapshot: text(project.memory, 4000), at: now(), projectPath: project.path, routeSnapshot: ['omniroute', 'openrouter'].includes(delivery.routing.provider) ? { ...delivery.routing, baseUrl: state.routing.baseUrl } : { provider: 'direct' },
+    if (delivery.routing.provider !== 'direct' && !delivery.routing.integrationId && delivery.routing.provider !== (state.routing.provider || 'omniroute')) throw bad('Configure the brief’s selected provider on Model routing before approving this cycle');
+    delivery.approval = { memorySnapshot: text(project.memory, 4000), at: now(), projectPath: project.path, routeSnapshot: ['omniroute', 'openrouter', 'compatible'].includes(delivery.routing.provider) ? { ...delivery.routing, baseUrl: delivery.routing.baseUrl || state.routing.baseUrl } : { provider: 'direct' },
       reviewStart: delivery.attempts.length, agentRuns: 0, maxAgentRuns: (delivery.mission && !delivery.planned ? 1 : 0) + 2 * (delivery.maxRepairs + 1) + (delivery.maxRecoveries || 0), scope: delivery.mission ? 'Plan standards from the aim, build, run finite local checks, review and repair within the limit; no publication or external writes' : 'Build, local checks and review; no deployment or external writes' };
     if (!delivery.deadlineAt) delivery.deadlineAt = new Date(Date.now() + (delivery.maxMinutes || 120) * 60000).toISOString();
     if (Date.parse(delivery.deadlineAt) <= Date.now()) throw bad('Run time budget exhausted. Create a revised mission with a new budget.', 409);

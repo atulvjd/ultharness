@@ -564,3 +564,70 @@ test('context selection is validated, saved and passed to a single Ask runner', 
   unlinkSync(path.join(root,'hello.js'));
   assert.equal((await request(`tasks/${selected.id}/run`, {})).status, 400);
 });
+
+test('saved gateways discover models, scope keys, retain pinned task endpoints and never serialize secrets',async t=>{
+ const {request,directory}=await fixture(t);
+ const received=[];
+ const gateway=http.createServer((req,res)=>{received.push(req.headers.authorization);res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:[{id:'local/model'}]}));});
+ await new Promise(resolve=>gateway.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>gateway.close(resolve)));
+ const endpoint=`http://127.0.0.1:${gateway.address().port}/v1`;
+ const saved=(await request('integrations',{preset:'custom',name:'Local models',baseUrl:endpoint,model:'local/model',apiKey:'PROFILE_SECRET'})).body;
+ assert.ok(saved.id);assert.equal(saved.keyConfigured,true);assert.equal(saved.apiKey,undefined);
+ assert.equal((await request(`integrations/${saved.id}/test`,{})).status,200);assert.deepEqual(received,['Bearer PROFILE_SECRET']);
+ const captured=path.join(directory,'gateway-run.json');
+ installFixtureRunner(t,directory,`import{writeFileSync}from'node:fs';process.stdin.resume();process.stdin.on('end',()=>{writeFileSync(${JSON.stringify(captured)},JSON.stringify({args:process.argv.slice(2),key:process.env.ULTHARNESS_COMPATIBLE_KEY}));console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Connected'}}));});`);
+ const created=(await request('tasks',task({agentId:'agent_codex',route:`profile:${saved.id}`,runNow:true}))).body;
+ const second=(await request('integrations',{preset:'ollama',name:'Other local models'})).body;
+ assert.ok(second.id);assert.equal(second.keyConfigured,false);
+ await request(`integrations/${saved.id}/update`,{baseUrl:'http://127.0.0.1:19998/v1'});
+ await request(`tasks/${created.id}/approve`,{});
+ let state=await until(request,s=>s.tasks[0].status==='done');
+ assert.equal(state.tasks[0].routeSnapshot.baseUrl,endpoint);assert.equal(state.integrations.length,2);
+ const {readFileSync}=await import('node:fs');const run=JSON.parse(readFileSync(captured,'utf8'));assert.equal(run.key,'PROFILE_SECRET');assert.ok(run.args.some(a=>a.includes(endpoint)));
+ assert.ok(!JSON.stringify(state).includes('PROFILE_SECRET'));assert.ok(!readFileSync(path.join(directory,'data','workspace.sqlite')).includes(Buffer.from('PROFILE_SECRET')));
+ const partial=await request('integrations/import',{connections:[{preset:'ollama',name:'Valid'},{preset:'unknown'}]});assert.equal(partial.status,400);
+ assert.equal((await request('state')).body.integrations.length,2);
+ assert.equal((await request('integrations/import',{connection:{preset:'ollama',apiKey:'not-importable'}})).status,400);
+ assert.equal((await request('integrations/import',{connection:{preset:'lmstudio',name:'Imported local'}})).status,201);
+});
+
+test('Antigravity streams native events, records usage, rejects gateway routing and reports provider errors',async t=>{
+ const {request,directory}=await fixture(t);
+ const captured=path.join(directory,'agy-run.json');
+ installFixtureRunner(t,directory,`import{writeFileSync}from'node:fs';let input='';process.stdin.on('data',c=>input+=c);process.stdin.on('end',()=>{const message=JSON.parse(input);writeFileSync(${JSON.stringify(captured)},JSON.stringify({args:process.argv.slice(2),message}));console.log(JSON.stringify({event:'step_update',step_update:{step_type:'tool',state:'DONE',tool_info:{name:'read_file',output:'source'}}}));console.log(JSON.stringify({event:'result',result:message.message.content.includes('FORCE_ERROR')?{status:'ERROR',error:'authentication required'}:{status:'SUCCESS',response:'Native answer',usage:{input_tokens:20,output_tokens:5,cache_read_tokens:8}}}));});`,'agy');
+ const stateBefore=(await request('state')).body;assert.equal(stateBefore.installedApps.find(a=>a.id==='antigravity').installed,true);
+ const created=(await request('tasks',task({agentId:'agent_antigravity',intent:'ask',runNow:true}))).body;
+ await request(`tasks/${created.id}/approve`,{});let state=await until(request,s=>s.tasks[0].status==='done');
+ assert.equal(state.tasks[0].usage.input_tokens,28);assert.equal(state.tasks[0].usage.cached_input_tokens,8);assert.equal(state.tasks[0].toolActivityCount,1);
+ const{readFileSync}=await import('node:fs');const run=JSON.parse(readFileSync(captured,'utf8'));assert.equal(run.message.event,'user');assert.ok(run.args.includes('plan'));assert.ok(!run.args.includes('--dangerously-skip-permissions'));
+ assert.equal((await request('tasks',task({agentId:'agent_antigravity',route:'omniroute',model:'test'}))).status,400);
+ const error=(await request('tasks',task({title:'FORCE_ERROR',agentId:'agent_antigravity',runNow:true}))).body;
+ await request(`tasks/${error.id}/approve`,{});state=await until(request,s=>s.tasks[0].status==='failed');assert.match(state.tasks[0].error,/authentication required/);
+});
+
+test('environment-backed gateway keys are used only for their selected endpoint',async t=>{
+ const {request}=await fixture(t);
+ const previous=process.env.ULTHARNESS_TEST_GATEWAY_KEY;process.env.ULTHARNESS_TEST_GATEWAY_KEY='ENV_ONLY_SECRET';
+ t.after(()=>{if(previous===undefined)delete process.env.ULTHARNESS_TEST_GATEWAY_KEY;else process.env.ULTHARNESS_TEST_GATEWAY_KEY=previous;});
+ const received=[];const gateway=http.createServer((req,res)=>{received.push(req.headers.authorization);res.end(JSON.stringify({data:[]}));});
+ await new Promise(resolve=>gateway.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>gateway.close(resolve)));
+ const baseUrl=`http://127.0.0.1:${gateway.address().port}/v1`;
+ const p=(await request('integrations',{preset:'custom',name:'Environment-backed',baseUrl,credentialEnv:'ULTHARNESS_TEST_GATEWAY_KEY'})).body;
+ assert.equal(p.keyConfigured,true);assert.equal((await request(`integrations/${p.id}/test`,{})).status,200);assert.deepEqual(received,['Bearer ENV_ONLY_SECRET']);
+ assert.ok(!JSON.stringify((await request('state')).body).includes('ENV_ONLY_SECRET'));
+});
+
+test('Antigravity soft tool denials cannot be reported as successful tasks',async t=>{
+ const {request,directory}=await fixture(t);
+ installFixtureRunner(t,directory,`process.stdin.resume();process.stdin.on('end',()=>{console.error('Tool write_file denied: requires approval');console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response:'An action was blocked.'}}));});`,'agy');
+ const p=(await request('tasks',task({agentId:'agent_antigravity',runNow:true}))).body;
+ await request(`tasks/${p.id}/approve`,{});const state=await until(request,s=>s.tasks[0].status==='failed');assert.match(state.tasks[0].error,/denied a required tool/);
+});
+
+test('OmniRoute-only mode rejects added gateways, JSON imports and direct Antigravity routes',async t=>{
+ const previous=process.env.ULTHARNESS_OMNIROUTE_ONLY;process.env.ULTHARNESS_OMNIROUTE_ONLY='1';let request;
+ try { ({request}=await fixture(t)); } finally {if(previous===undefined)delete process.env.ULTHARNESS_OMNIROUTE_ONLY;else process.env.ULTHARNESS_OMNIROUTE_ONLY=previous;}
+ assert.equal((await request('integrations',{preset:'ollama'})).status,409);
+ assert.equal((await request('integrations/import',{connection:{preset:'ollama'}})).status,409);
+ assert.equal((await request('tasks',task({agentId:'agent_antigravity',route:'direct'}))).status,409);
+});
