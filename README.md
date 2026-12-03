@@ -36,7 +36,7 @@ Click **Search workspace** or press **⌘K / Ctrl+K** to find a page, task numbe
 
 Open the generated `.dmg`, drag **Ultharness** into **Applications**, and launch it. The native Mac window, Node runtime, npm and npx are bundled. Codex, Claude, OmniRoute, Ollama, their accounts and model weights remain separate installations.
 
-If the same browser version is running on port 4310, the app connects to that workspace and leaves its server running when you quit. Otherwise, including when an older server occupies that port, it starts a bundled loopback server on an available port, with its own SQLite state under `~/Library/Application Support/Ultharness/workspace`. The standalone app's initial project is Documents. Choose **File → Connect Project Folder** to add a project using the native folder picker. The app does not move the browser version's database.
+The Mac application starts its own bundled engine and keeps state under `~/Library/Application Support/Ultharness/workspace`. It does not require a browser, Terminal command or separately running server. Choose **File → Connect Project Folder** to add a project with the native folder picker. Native menu shortcuts open Quick Ask (⌘N), Overview (⌘1), Tasks (⌘2), Apps & Gateways (⌘3) and Token Usage (⌘4). The app does not move databases from source checkouts.
 
 **Model Services** can start installed OmniRoute or Ollama. Processes started by the Mac app stop when it quits. Previously running services remain running. Save standalone app gateway credentials in a private `~/Library/Application Support/Ultharness/settings.env` file to retain them across launches, or use the existing session key form. **File → Open Desktop Log** shows startup issues.
 
@@ -259,10 +259,33 @@ Open **Changes & rollback** on a project checkpoint, edit task or live mission t
 
 ## Workspace presentation
 
-The shared UI uses `public/workspace.css` after the base styles to keep navigation, surfaces, typography, forms and responsive layouts consistent across all views. The overview has separate keyboard-accessible Ask/Build choices, a compact team panel and a usage shortcut. Mobile task tables become stacked rows with full titles, agent, status and project details. The Mac packaging allowlist includes the shared stylesheet.
+The shared UI uses `public/workspace.css` after the base styles to keep navigation, surfaces, typography, forms and responsive layouts consistent across all views. The reference-inspired presentation combines frosted glass, a teal/indigo backdrop, an icon navigation rail, rounded dashboard tiles and a task-completion ring calculated from saved task statuses. The narrow-screen navigation keeps full text labels; reduced-motion and non-blur fallbacks are included. The overview has separate keyboard-accessible Ask/Build choices, a compact team panel and a usage shortcut. Mobile task tables become stacked rows with full titles, agent, status and project details. The Mac packaging allowlist includes the shared stylesheet.
 
 ## Focused task context
 
 In **Quick Ask** or an ordinary coding-agent task, change **Project context → Scope** to **Selected files & folders**. Browse the project, filter names in the current folder, and select up to 20 project-relative files or folders. Selected chips remain visible while navigating; changing the project clears the selection. Folder selections include their contents. Switch back to Automatic to let the agent choose context.
 
 Selections are saved with the task and shown on its detail/approval screen. The runner receives path names and focused-reading instructions rather than preloading file contents. Paths are validated when creating, submitting and launching the task; missing paths stop execution. The picker excludes hidden paths, common generated folders, symlinks and known private/binary file types. Listings are bounded to 300 results from at most 2,000 names per folder. This guides model attention and can reduce unnecessary exploration; it is not a filesystem sandbox or a token limit. Project memory, task instructions and any parent report still accompany the request. Managed build missions and routines keep their existing context behavior.
+
+## Apps and saved model gateways
+
+Open **Apps & gateways** to see installed Codex, Claude Code, Antigravity (`agy`) and Freebuff CLIs, open their setup documentation, and create tasks with supported runners. Installation detection only checks the executable on the backend's PATH; it does not establish authentication. Install and sign in within the vendor's application first. Ultharness never imports another app's account files, scrapes OAuth tokens or installs software when saving a connection.
+
+**Antigravity** can run Ask/review tasks, edit tasks, routines, workflows and build missions through its documented streaming CLI interface. Choose Antigravity as the task agent, or as the builder/reviewer under mission run settings. It uses its own signed-in account, `plan` or `accept-edits` mode, `--sandbox`, and no permission-bypass flag. Native tool policies can deny actions; missing results and reported provider/tool-denial errors fail the task. Antigravity uses its own configured tools; Ultharness MCP connections are rejected for this runner. Ordinary reference links/files remain usable. Native permissions and installed-version support determine available tools; Ultharness does not change global Antigravity settings. See [Antigravity headless mode](https://antigravity.google/docs/cli/headless/).
+
+**Freebuff** is listed with executable detection and its [official setup guide](https://github.com/CodebuffAI/freebuff). Automated execution is unavailable: the published Freebuff CLI setup is interactive, and a compatible headless protocol is not established here. It is not silently routed through another product or presented as a working Ultharness agent.
+
+Save any number of supported gateway types (up to 40 connections), including multiple OmniRoute or OpenRouter instances, Ollama, LM Studio and custom servers. Enter a name, API base URL, optional model and key. Select the saved connection under **Model connection** in a task, routine, workflow or delivery. Codex requires a Responses-compatible endpoint and a model with tool support; Claude only supports OmniRoute's Anthropic endpoint. See [LM Studio's compatibility guide](https://lmstudio.ai/docs/developer/openai-compat) and [Ollama's compatibility guide](https://docs.ollama.com/api/openai-compatibility). Chat Completions compatibility alone is insufficient.
+
+**Test catalog** only requests `/models`. It checks catalog reachability, not generation, quota or tool compatibility. Keys entered in the UI are held in server memory and scoped to the normalized endpoint. For restarts, configure an environment variable in the backend's private `.env` or desktop `settings.env`, then save its **name** in the connection's environment-variable field. Secret values are not stored in the workspace database or included in CLI arguments. Connections sharing the same endpoint share its session key. Clearing a session key does not remove an environment-provided key.
+
+**Import JSON** accepts one metadata object or an array of up to 20 objects, with fields `preset`, `name`, `baseUrl`, `model`, `provider` and `credentialEnv`. Secret `apiKey` fields are rejected; add keys separately in each connection form. Imports validate the entire batch before saving. For example:
+
+```json
+[
+  {"preset":"ollama","name":"Local models","baseUrl":"http://127.0.0.1:11434/v1","model":"your-exact-model-id"},
+  {"preset":"custom","name":"Hosted gateway","baseUrl":"https://models.example/v1","model":"your-exact-model-id","credentialEnv":"MY_GATEWAY_API_KEY"}
+]
+```
+
+Tasks capture the selected endpoint when created and pin it for run approval. Editing or removing a saved connection does not redirect an existing task. New routine runs use the connection's current settings and request their own approval. Delivery cycles retain the approved endpoint through planning, review, repair and recovery. The existing OmniRoute-only environment lock takes precedence and disables additional gateway configuration; this feature does not remove that restriction or provide free provider quota.
