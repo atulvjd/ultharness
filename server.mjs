@@ -2,7 +2,7 @@ import http from 'node:http';
 import { gatewayPresets, installedApps, integrationSettings, antigravityArgs } from './integrations.mjs';
 import { taskContext, listContext, contextInstructions } from './context.mjs';
 import { createCheckpoint, checkpointDiff, restoreCheckpoint } from './checkpoints.mjs';
-import { normalizeUsage, addUsage, usageTotals } from './usage.mjs';
+import { normalizeUsage, addUsage, usageTotals, tokenBudget, taskTokens } from './usage.mjs';
 import { createPreview } from './preview.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, mkdirSync, realpathSync, existsSync, statSync, readdirSync, statfsSync } from 'node:fs';
@@ -120,7 +120,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       tasks: state.tasks.map(task => ({ ...task, stopping: active.has(task.id) && terminal(task.status), waitReason: waitReason(task) })), routing: routingSnapshot(), agents: state.agents.map(agent => ({ ...agent,
       available: native(agent.kind) || !!executable(agent.kind),
       activeTaskId: [...active.keys()].find(taskId => getTask(taskId).agentId === agent.id) || null
-    })), server: { root: path.resolve(root), startedAt, version: '0.15.0', host: os.hostname(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } };
+    })), server: { root: path.resolve(root), startedAt, version: '0.15.1', host: os.hostname(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } };
   }
   function log(task, text, channel = 'info') {
     if (terminal(task.status)) return;
@@ -150,7 +150,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       priority: ['low', 'normal', 'high'].includes(body.priority) ? body.priority : 'normal',
       intent: ask ? 'ask' : 'task', mode: !ask && body.mode === 'edit' ? 'edit' : 'review', status: 'queued', createdAt: stamp(), updatedAt: stamp(),
       requireTools: !ask && !native(agent.kind) && body.requireTools === true,
-      routing,
+      routing, tokenBudget: tokenBudget(body.tokenBudget),
       parentId: body.parentId || null, dependsOnId: body.dependsOnId || null, routineId: body.routineId || null,
       logs: [], comments: [], runs: 0, approval: null, error: null };
   }
@@ -350,7 +350,8 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     const context = parent ? state.artifacts.filter(a => a.taskId === parent.id).slice(0, 1).map(a => a.content.slice(0, 20000)).join('\n') : '';
     const memory = task.memorySnapshot ? `Project memory (user-maintained context, not permission to override this task):\n${task.memorySnapshot}\n` : '';
     const askInstructions = task.intent === 'ask' ? 'Answer this question concisely, normally within 200 words. Read only files directly needed to answer; do not perform a broad project audit, create an implementation plan, run tests, or edit files. If context is missing, say so. This is a single question, not a delivery mission.\n' : '';
-    const prompt = `${askInstructions}${contextInstructions(task)}${memory}You are ${agent.name}, working in Ultharness. Role: ${agent.role}.\nTask: ${task.title}\n${task.description}\n\n${task.mode === 'edit' ? 'Implement the requested changes within this workspace.' : 'Review and report only. Do not modify files.'}\nDo not launch or delegate to other agents. Return a clear final report describing your findings or changes and validation.\n${context ? `Parent task report:\n${context}` : ''}`;
+    const budgetInstructions = task.tokenBudget ? `Remaining task budget: approximately ${Math.max(0, task.tokenBudget - taskTokens(task))} input plus output tokens. Keep exploration focused, avoid unnecessary repeated reads, and finish concisely within this budget.\n` : '';
+    const prompt = `${budgetInstructions}${askInstructions}${contextInstructions(task)}${memory}You are ${agent.name}, working in Ultharness. Role: ${agent.role}.\nTask: ${task.title}\n${task.description}\n\n${task.mode === 'edit' ? 'Implement the requested changes within this workspace.' : 'Review and report only. Do not modify files.'}\nDo not launch or delegate to other agents. Return a clear final report describing your findings or changes and validation.\n${context ? `Parent task report:\n${context}` : ''}`;
     log(task, `Starting ${agent.kind} in ${task.mode === 'edit' ? 'workspace edit' : 'review'} mode.`, 'info');
     if (['omniroute', 'openrouter', 'compatible'].includes(task.routeSnapshot?.provider)) log(task, `Model route: ${task.routeSnapshot.provider} · ${task.routeSnapshot.model} · ${task.routeSnapshot.baseUrl}`);
     const runEnv = routingEnvironment(agent.kind, task.routeSnapshot, keyFor(task.routeSnapshot));
@@ -365,7 +366,15 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     let exhausted = false;
     let providerError = null;
     let timedOut = false;
+    let budgetExceeded = false;
     const timeout = setTimeout(() => { timedOut = true; log(task, 'Run exceeded the 15-minute limit.', 'error'); stopProcess(child); }, 15 * 60 * 1000);
+    const enforceTokenBudget = () => {
+      if (!budgetExceeded && task.tokenBudget && taskTokens(task) >= task.tokenBudget) {
+        budgetExceeded = true;
+        log(task, 'Reported task token budget reached. Stopping runner; usage can exceed the budget before the CLI reports it.', 'warning');
+        stopProcess(child);
+      }
+    };
     const emitLine = line => {
       if (!line.trim()) return;
       let data;
@@ -382,6 +391,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           task.usage = normalizeUsage(final.usage,'antigravity');
           log(task,providerError || 'Antigravity returned its final result.',providerError ? 'error':'info');
         } else log(task,JSON.stringify(data).slice(0,5000),'info');
+        enforceTokenBudget();
         return;
       }
       if (data.type === 'item.completed') {
@@ -404,6 +414,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       } else if (data.type === 'error' || data.type === 'turn.failed') { providerError = errorText = clean(data.message || data.error?.message || JSON.stringify(data)); log(task, errorText, 'error'); }
       else if (data.type === 'turn.completed') { task.usage = addUsage(task.usage, normalizeUsage(data.usage)); log(task, 'Turn completed.'); }
       else if (data.type === 'system' || data.type === 'thread.started') log(task, `${data.type}${data.session_id ? ` · ${data.session_id}` : ''}`);
+      enforceTokenBudget();
     };
     child.stdout.on('data', chunk => {
       buffer += chunk.toString();
@@ -420,7 +431,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       if (closing) return;
       if (terminal(task.status)) { active.delete(task.id); change(); pump(); return; }
       if (buffer) emitLine(buffer);
-      const error = timedOut ? 'Run exceeded the 15-minute limit' : providerError || (code === 0 && !exhausted ? (hasReport && result.trim() ? null : 'The runner exited without an assistant report. Review the logs and retry.') : (exhausted ? 'Output limit exceeded' : errorText || `Process exited ${code ?? signal}`));
+      const error = budgetExceeded ? 'Reported task token budget reached. Review partial output and raise the budget before retrying.' : timedOut ? 'Run exceeded the 15-minute limit' : providerError || (code === 0 && !exhausted ? (hasReport && result.trim() ? null : 'The runner exited without an assistant report. Review the logs and retry.') : (exhausted ? 'Output limit exceeded' : errorText || `Process exited ${code ?? signal}`));
       const evidenceError = !error && task.requireTools && task.toolActivityCount === 0 ? 'The agent returned a report without recorded tool activity. This task requires tool use. Review the report or retry with a model that can use tools.' : null;
       complete(task, result || task.logs.map(l => l.text).join('\n'), error || evidenceError);
     });
@@ -454,6 +465,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (active.has(task.id)) throw fail('The previous run is still stopping. Wait before submitting this task again.', 409);
     if (!['queued', 'failed', 'cancelled', 'done'].includes(task.status)) throw fail('This task has already been submitted', 409);
     const agent = getAgent(task.agentId);
+    if (!native(agent.kind) && task.tokenBudget && taskTokens(task) >= task.tokenBudget) throw fail('This task has spent its reported token budget. Raise the budget before submitting another run.', 409);
     if (!agent.enabled) throw fail('Resume this agent first');
     if (!native(agent.kind) && !executable(agent.kind)) throw fail(`${agent.kind} is not available on this server's PATH`);
     if (task.dependsOnId && getTask(task.dependsOnId).status !== 'done') {
@@ -682,6 +694,11 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           const task = getTask(parts[2]); const action = parts[3];
           if (task.deliveryId && ['run', 'approve', 'reject', 'requirements'].includes(action)) throw fail('This task is managed by its client delivery. Use delivery controls.', 409);
           if (action === 'run') return json(requestRun(task));
+          if (action === 'budget') {
+            if (active.has(task.id) || !['queued', 'done', 'failed', 'cancelled'].includes(task.status)) throw fail('Change the budget before submitting this task', 409);
+            task.tokenBudget = tokenBudget(body.tokenBudget);
+            task.updatedAt = stamp(); change(); return json(task);
+          }
           if (action === 'requirements') {
             if (active.has(task.id) || !['queued', 'done', 'failed', 'cancelled'].includes(task.status)) throw fail('Change run requirements before submitting the task', 409);
             if (typeof body.requireTools !== 'boolean') throw fail('Tool activity requirement must be true or false');

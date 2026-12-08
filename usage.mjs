@@ -21,3 +21,17 @@ export function usageTotals(tasks) {
     reportedRuns: reported.length, costRuns: runs.filter(r => Number.isFinite(r.costUsd)).length,
     costUsd: runs.reduce((sum, r) => sum + (Number.isFinite(r.costUsd) ? r.costUsd : 0), 0) };
 }
+
+// Input includes cached tokens; do not count the cache a second time.
+export function tokenBudget(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const budget = Number(value);
+  if (!Number.isSafeInteger(budget) || budget < 1000 || budget > 100000000) {
+    throw Object.assign(new Error('Token budget must be a whole number from 1,000 to 100,000,000, or blank for unlimited.'), { status: 400 });
+  }
+  return budget;
+}
+export function taskTokens(task) {
+  const usage = usageTotals([task]);
+  return usage.input_tokens + usage.output_tokens;
+}
