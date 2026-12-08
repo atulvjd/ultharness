@@ -289,3 +289,12 @@ Save any number of supported gateway types (up to 40 connections), including mul
 ```
 
 Tasks capture the selected endpoint when created and pin it for run approval. Editing or removing a saved connection does not redirect an existing task. New routine runs use the connection's current settings and request their own approval. Delivery cycles retain the approved endpoint through planning, review, repair and recovery. The existing OmniRoute-only environment lock takes precedence and disables additional gateway configuration; this feature does not remove that restriction or provide free provider quota.
+
+
+## Task token budgets
+
+Quick Ask and new tasks accept an optional total token budget (1,000–100,000,000). Blank means unlimited. The task detail panel shows recorded input plus output across all attempts, remaining allowance, and a budget editor before submission. Cached input is counted once. Approval warnings compare the largest previous attempt with the remaining allowance and flag missing usage data; first-run cost is unknown.
+
+Ultharness includes the remaining allowance in the runner instructions, stops the runner when reported usage reaches the budget, and blocks further submissions until you raise or clear the budget. CLI usage can arrive only after a turn or final result, so this is a reported-usage guard, not an exact billing cap. Missing usage is unknown and can understate consumption. Stopping a task does not undo file changes; review partial output before retrying.
+
+Token Usage ranks agents and the ten highest-usage tasks/mission steps by reported input plus output, including previous attempts. These are token rankings, not estimated currency charges. Budgets apply to individual tasks; they do not set a shared mission or account allowance.
