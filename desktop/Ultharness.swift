@@ -1,9 +1,14 @@
 import AppKit
+import CryptoKit
+import Security
 import WebKit
 import UserNotifications
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, UNUserNotificationCenterDelegate, WKScriptMessageHandler {
+    private let desktopToken = UUID().uuidString + UUID().uuidString
+    private var checkingUpdates = false
+    private let keychainService = "local.ultharness.gateway"
     private var window: NSWindow!
     private var webView: WKWebView!
     private var engine: Process?
@@ -43,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 }
             }
             let configuration = WKWebViewConfiguration()
+            configuration.userContentController.add(self, name: "gatewayCredential")
             webView = WKWebView(frame: .zero, configuration: configuration)
             webView.navigationDelegate = self
             webView.uiDelegate = self
@@ -74,10 +80,192 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return result
     }
 
+    private struct Gateway: Decodable {
+        let id: String?
+        let name: String?
+        let baseUrl: String
+        let locked: Bool?
+    }
+
+    private struct WorkspaceGateways: Decodable {
+        let routing: Gateway
+        let integrations: [Gateway]
+    }
+
+    private func workspaceGateways() async throws -> WorkspaceGateways {
+        guard let baseURL else { throw desktopError("The workspace is still starting.") }
+        let (data, response) = try await URLSession.shared.data(from: baseURL.appendingPathComponent("api/state"))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw desktopError("Could not read gateway settings.") }
+        return try JSONDecoder().decode(WorkspaceGateways.self, from: data)
+    }
+
+    private func desktopError(_ message: String) -> NSError {
+        NSError(domain: "Ultharness", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private func keychainQuery(_ endpoint: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: keychainService,
+         kSecAttrAccount as String: endpoint]
+    }
+
+    private func gatewayKey(_ endpoint: String) -> String? {
+        var query = keychainQuery(endpoint)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func storeGatewayKey(_ key: String?, endpoint: String) throws {
+        var query = keychainQuery(endpoint)
+        let status: OSStatus
+        if let key {
+            let data = Data(key.utf8)
+            let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            if update == errSecItemNotFound {
+                query[kSecValueData as String] = data
+                status = SecItemAdd(query as CFDictionary, nil)
+            } else { status = update }
+        } else {
+            let deletion = SecItemDelete(query as CFDictionary)
+            status = deletion == errSecItemNotFound ? errSecSuccess : deletion
+        }
+        guard status == errSecSuccess else {
+            throw desktopError(SecCopyErrorMessageString(status, nil) as String? ?? "Keychain error \(status)")
+        }
+    }
+
+    private func sendGatewayKey(_ key: String?, endpoint: String) async throws {
+        guard let baseURL else { throw desktopError("The workspace is still starting.") }
+        var request = URLRequest(url: baseURL.appendingPathComponent("api/desktop/keychain"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(desktopToken, forHTTPHeaderField: "X-Ultharness-Desktop")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["endpoint": endpoint, "key": key as Any? ?? NSNull()])
+        let (_, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw desktopError("The workspace rejected the credential update. Check that the endpoint is still configured.") }
+    }
+
+    private func restoreGatewayKeys() async {
+        guard let state = try? await workspaceGateways() else { return }
+        let gateways = state.routing.locked == true ? [state.routing] : [state.routing] + state.integrations
+        for endpoint in Set(gateways.map(\.baseUrl)) {
+            if let key = gatewayKey(endpoint) { try? await sendGatewayKey(key, endpoint: endpoint) }
+        }
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "gatewayCredential", message.frameInfo.isMainFrame,
+              let baseURL, let url = message.frameInfo.request.url,
+              url.scheme == baseURL.scheme, url.host == baseURL.host, url.port == baseURL.port,
+              let id = message.body as? String else { return }
+        Task {
+            do {
+                let state = try await workspaceGateways()
+                let gateway = id == "current" ? state.routing : state.integrations.first { $0.id == id }
+                guard let gateway, state.routing.locked != true || id == "current" else { throw desktopError("This gateway is unavailable.") }
+                let secret = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+                secret.placeholderString = "Gateway API key"
+                let alert = NSAlert()
+                alert.messageText = "Manage gateway key"
+                alert.informativeText = "Save a key for \(gateway.baseUrl). Connections sharing this exact endpoint share its key."
+                alert.accessoryView = secret
+                alert.addButton(withTitle: "Save to Keychain")
+                alert.addButton(withTitle: "Cancel")
+                alert.addButton(withTitle: "Remove Keychain Key")
+                alert.window.initialFirstResponder = secret
+                let button = alert.runModal()
+                guard button == .alertFirstButtonReturn || button == .alertThirdButtonReturn else { return }
+                let value = secret.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = button == .alertThirdButtonReturn ? nil : value
+                if let key, key.isEmpty || key.count > 4096 || key.contains(where: \.isNewline) {
+                    throw desktopError("Enter a nonempty API key on one line.")
+                }
+                try storeGatewayKey(key, endpoint: gateway.baseUrl)
+                try await sendGatewayKey(key, endpoint: gateway.baseUrl)
+                showMessage(key == nil ? "Keychain key removed" : "Keychain key saved", "The workspace credential has been updated.")
+            } catch { showMessage("Gateway key update", error.localizedDescription) }
+        }
+    }
+
+    private struct LatestRelease: Decodable {
+        struct Asset: Decodable {
+            let name: String
+            let browser_download_url: URL
+            let digest: String?
+        }
+        let tag_name: String
+        let assets: [Asset]
+    }
+
+    private func showMessage(_ title: String, _ detail: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.runModal()
+    }
+
+    @objc private func checkForUpdates() {
+        guard !checkingUpdates else { return }
+        checkingUpdates = true
+        Task {
+            defer { checkingUpdates = false }
+            do {
+                let endpoint = URL(string: "https://api.github.com/repos/atulvjd/ultharness/releases/latest")!
+                var request = URLRequest(url: endpoint, timeoutInterval: 20)
+                request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw desktopError("GitHub did not return a release. Check your connection and try again.") }
+                let release = try JSONDecoder().decode(LatestRelease.self, from: data)
+                let version = String(release.tag_name.dropFirst(release.tag_name.hasPrefix("v") ? 1 : 0))
+                guard version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else {
+                    throw desktopError("The latest release has an unsupported version format.")
+                }
+                let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+                guard version.compare(installed, options: .numeric) == .orderedDescending else {
+                    return showMessage("Ultharness is up to date", "Installed version \(installed).")
+                }
+                #if arch(arm64)
+                let architecture = "arm64"
+                #else
+                let architecture = "x64"
+                #endif
+                let name = "Ultharness-\(version)-\(architecture).dmg"
+                guard let asset = release.assets.first(where: { $0.name == name }),
+                      asset.browser_download_url.absoluteString == "https://github.com/atulvjd/ultharness/releases/download/\(release.tag_name)/\(name)",
+                      let digest = asset.digest, digest.range(of: #"^sha256:[a-f0-9]{64}$"#, options: .regularExpression) != nil else {
+                    throw desktopError("The release has no matching Mac installer with a SHA-256 digest.")
+                }
+                let panel = NSSavePanel()
+                panel.title = "Download Ultharness \(version)"
+                panel.nameFieldStringValue = name
+                panel.message = "Download and verify the installer, then reveal it in Finder."
+                guard panel.runModal() == .OK, let destination = panel.url else { return }
+                let (temporary, downloadResponse) = try await URLSession.shared.download(from: asset.browser_download_url)
+                defer { try? FileManager.default.removeItem(at: temporary) }
+                guard (downloadResponse as? HTTPURLResponse)?.statusCode == 200 else { throw desktopError("The installer download failed.") }
+                let actual = try await Task.detached {
+                    let handle = try FileHandle(forReadingFrom: temporary)
+                    defer { try? handle.close() }
+                    var hash = SHA256()
+                    while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty { hash.update(data: chunk) }
+                    return "sha256:" + hash.finalize().map { String(format: "%02x", $0) }.joined()
+                }.value
+                guard actual == digest else { throw desktopError("The downloaded installer could not be verified.") }
+                try Data(contentsOf: temporary, options: .mappedIfSafe).write(to: destination, options: .atomic)
+                NSWorkspace.shared.activateFileViewerSelecting([destination])
+            } catch { showMessage("Update check", error.localizedDescription) }
+        }
+    }
+
     private func configureMenus() {
         let bar = NSMenu()
         let appItem = NSMenuItem(); let appMenu = NSMenu()
         appMenu.addItem(item("About Ultharness", #selector(about)))
+        appMenu.addItem(item("Check for Updates…", #selector(checkForUpdates)))
         appMenu.addItem(item("Enable Task Notifications…", #selector(enableNotifications)))
         appMenu.addItem(.separator())
         appMenu.addItem(item("Quit Ultharness", #selector(quit), "q"))
@@ -178,6 +366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let entry = resources.appendingPathComponent("app/desktop/server-entry.mjs")
         guard FileManager.default.isExecutableFile(atPath: node.path), FileManager.default.fileExists(atPath: entry.path) else { fail("The bundled Node runtime or application files are missing. Reinstall Ultharness."); return }
         var env = environment()
+        env["ULTHARNESS_DESKTOP_CONTROL"] = desktopToken
         env["ULTHARNESS_DATA"] = dataFolder.appendingPathComponent("workspace").path
         env["ULTHARNESS_ROOT"] = ProcessInfo.processInfo.environment["ULTHARNESS_DESKTOP_ROOT"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents").path
         let process = Process()
@@ -213,7 +402,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard baseURL == nil else { return }
         baseURL = url
         window.subtitle = "Private desktop workspace"
-        webView.load(URLRequest(url: url))
+        Task {
+            if !smoke { await restoreGatewayKeys() }
+            webView.load(URLRequest(url: url))
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

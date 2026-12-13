@@ -62,7 +62,7 @@ try {
   writeFileSync(path.join(contents, 'PkgInfo'), 'APPL????');
   const cache = path.join(output, '.swift-module-cache'); mkdirSync(cache, { recursive: true });
   console.log('Compiling native macOS window…');
-  run('/usr/bin/xcrun', ['swiftc', '-parse-as-library', '-swift-version', '5', '-O', '-target', `${arch}-apple-macosx${minimum}`, '-module-cache-path', cache, '-framework', 'AppKit', '-framework', 'WebKit', '-framework', 'UserNotifications', path.join(root, 'desktop/Ultharness.swift'), '-o', path.join(contents, 'MacOS/Ultharness')]);
+  run('/usr/bin/xcrun', ['swiftc', '-parse-as-library', '-swift-version', '5', '-O', '-target', `${arch}-apple-macosx${minimum}`, '-module-cache-path', cache, '-framework', 'AppKit', '-framework', 'WebKit', '-framework', 'UserNotifications', '-framework', 'Security', path.join(root, 'desktop/Ultharness.swift'), '-o', path.join(contents, 'MacOS/Ultharness')]);
   const iconset = path.join(work, 'Ultharness.iconset');
   run('/usr/bin/xcrun', ['swift', '-module-cache-path', cache, path.join(root, 'desktop/make-icon.swift'), iconset]);
   run('/usr/bin/iconutil', ['-c', 'icns', iconset, '-o', path.join(resources, 'Ultharness.icns')]);
