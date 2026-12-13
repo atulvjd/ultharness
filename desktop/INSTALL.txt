@@ -69,3 +69,13 @@ Use Apps & Gateways to save model connections or use an installed coding app.
 The application includes the frosted-glass interface, focused context picker,
 project memory, usage tracking and Git checkpoints. Freebuff setup is listed;
 automated Freebuff runs are not available.
+
+Custom agents: Apps & gateways → Add CLI agent connects installed headless
+executables using their own supported account and permission settings. CLI
+subscriptions, API keys and interactive app subscriptions are different access
+paths. Configure arguments from your installed tool's documentation. Plain text
+reports do not provide token telemetry. Structured wrappers can report usage
+and tool events. Never paste keys into adapter arguments or exported JSON.
+
+Notifications: enable from the Ultharness application menu. Mission budgets,
+interrupted-work recovery and focused task starters are available in the app.

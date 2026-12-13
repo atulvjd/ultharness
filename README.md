@@ -298,3 +298,25 @@ Quick Ask and new tasks accept an optional total token budget (1,000–100,000,0
 Ultharness includes the remaining allowance in the runner instructions, stops the runner when reported usage reaches the budget, and blocks further submissions until you raise or clear the budget. CLI usage can arrive only after a turn or final result, so this is a reported-usage guard, not an exact billing cap. Missing usage is unknown and can understate consumption. Stopping a task does not undo file changes; review partial output before retrying.
 
 Token Usage ranks agents and the ten highest-usage tasks/mission steps by reported input plus output, including previous attempts. These are token rankings, not estimated currency charges. Budgets apply to individual tasks; they do not set a shared mission or account allowance.
+
+
+## Mission budgets, recovery and desktop notifications
+
+Build missions and client briefs accept an optional shared token budget. It counts reported input plus output across all phase tasks and previous attempts, including repairs and recovery. The active runner stops when reported usage reaches the allowance and additional AI phases are blocked. Delayed or missing usage can understate consumption or cause overshoot; this is not a provider billing cap. Budget usage appears in the live evidence panel and cycle approval. Change the budget in Review & restart while the mission is stopped; previous recorded task usage remains counted.
+
+After an app restart, interrupted tasks appear under **Recover interrupted work** on Overview. Open a task to inspect saved logs, reports and partial changes, then submit a new attempt for approval. Interrupted missions also require reviewing scope and fresh approval, including persistent missions. Recovery starts a new CLI attempt; it does not restore an in-memory model session or undo partial edits.
+
+In the Mac app, choose **Ultharness → Enable Task Notifications…** and allow notifications in macOS. While the app is running, background task status changes can notify you of completion, failure or required approval. Clicking a notification focuses the app and opens its task. Existing statuses are used as a baseline at launch rather than sending historical notifications. Notifications depend on macOS permission and notification settings.
+
+
+## Connect your own agent
+
+**Apps & gateways → Add CLI agent** connects an installed noninteractive command-line agent. Configure an absolute executable path or command on PATH, separate JSON arrays of review/edit arguments, stdin or a standalone `{prompt}` argument, and plain text or Ultharness JSONL output. No shell parsing or automatic installation is performed. Interactive-only applications require a supported headless interface or a local wrapper; saving a configuration does not authenticate it or establish provider entitlement.
+
+Each task pins the adapter configuration at creation, shows it for review, and requires the existing run approval. Mission approvals pin custom builder/reviewer configurations for their whole cycle. Later adapter edits apply to new tasks or newly approved cycles. Executable files and vendor account configuration can still change outside Ultharness. A custom executable runs as your user with its own permissions, not the built-in Codex sandbox. Review mode is an instruction plus the flags you configure. Prompt arguments may be visible to other local processes; stdin is preferable when supported.
+
+Adapters inherit a small environment for the current user and local configuration paths. Other values must be mapped explicitly by name, for example `{"VENDOR_API_KEY":"MY_VENDOR_KEY"}`. Put the actual key in private desktop `settings.env` or the source checkout environment. Secret values are not saved in adapter metadata. The CLI can still access its own account files. Do not embed credentials in arguments; exported configurations include arguments and local paths. OmniRoute-only policy continues to disable custom adapters.
+
+Plain text adapters support Ask, tasks and workflows but report unknown token usage and cannot meet required-tool tasks. Custom mission agents require edit arguments and a JSONL wrapper that records tool use. MCP servers for custom agents remain configured in the vendor CLI; built-in source connections continue supporting native runners. Configuration readiness checks never execute the agent or verify authentication.
+
+See [the adapter contract](docs/AGENT_ADAPTERS.md) for the event format, failure behavior and compatibility boundaries. Import opens a review form; export includes configuration only. The Overview also includes focused task starters with editable instructions and token budgets.
