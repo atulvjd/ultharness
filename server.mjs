@@ -10,7 +10,7 @@ import { readFileSync, mkdirSync, realpathSync, existsSync, statSync, readdirSyn
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { createDeliveryManager, connectionSettings, connectionArgs, runDeliveryChecks } from './delivery.mjs';
 import { normalizeBaseUrl, modelId, discoverModels, routingEnvironment } from './routing.mjs';
@@ -25,7 +25,7 @@ const projectExclusive = kind => !['workspace', 'health'].includes(kind);
 const terminal = status => ['done', 'failed', 'cancelled'].includes(status);
 const bytes = n => `${(Number(n) / 1024 ** 3).toFixed(1)} GB`;
 
-export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(HERE, '.ultharness'), root = process.env.ULTHARNESS_ROOT || HERE, tickMs = 15000 } = {}) {
+export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(HERE, '.ultharness'), root = process.env.ULTHARNESS_ROOT || HERE, tickMs = 15000, desktopToken = '' } = {}) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(dataDir, 'workspace.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, body TEXT NOT NULL)');
@@ -118,7 +118,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       tasks: state.tasks.map(task => ({ ...task, stopping: active.has(task.id) && terminal(task.status), waitReason: waitReason(task) })), routing: routingSnapshot(), agents: state.agents.map(agent => ({ ...agent,
       available: native(agent.kind) || !!executable(agent),
       activeTaskId: [...active.keys()].find(taskId => getTask(taskId).agentId === agent.id) || null
-    })), server: { root: path.resolve(root), startedAt, version: '0.17.0', host: os.hostname(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } };
+    })), server: { root: path.resolve(root), startedAt, version: '0.18.0', desktop: !!desktopToken, host: os.hostname(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } };
   }
   function log(task, text, channel = 'info') {
     if (terminal(task.status)) return;
@@ -145,6 +145,11 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (agent.kind === 'verification' && !internal) throw fail('Verifier is managed by client deliveries');
     const routing = internal && body.approvedRoute ? (native(agent.kind) ? { provider: 'direct' } : structuredClone(body.approvedRoute)) : taskRouting(body, agent);
     if (!agent.enabled) throw fail('This agent is paused');
+    if (body.handoffId) {
+      const source = getTask(body.handoffId);
+      if (!terminal(source.status) || active.has(source.id) || source.projectId !== project.id || native(agent.kind)) throw fail('Handoff requires a stopped source task in the same project and a coding agent.',409);
+      if (body.parentId) throw fail('Use the reviewed handoff brief as the transfer context.');
+    }
     if (body.parentId) getTask(body.parentId);
     if (body.dependsOnId) getTask(body.dependsOnId);
     if (body.runNow && !native(agent.kind) && !executable(agent)) throw fail(`${agent.kind} is not available on this server's PATH`);
@@ -154,7 +159,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       priority: ['low', 'normal', 'high'].includes(body.priority) ? body.priority : 'normal',
       intent: ask ? 'ask' : 'task', mode: !ask && body.mode === 'edit' ? 'edit' : 'review', status: 'queued', createdAt: stamp(), updatedAt: stamp(),
       requireTools: !ask && !native(agent.kind) && body.requireTools === true,
-      routing, adapterSnapshot: agent.kind === 'custom' ? structuredClone(agent.adapter) : null, tokenBudget: tokenBudget(body.tokenBudget),
+      routing, handoffId: body.handoffId || null, omitProjectMemory: body.omitProjectMemory === true, adapterSnapshot: agent.kind === 'custom' ? structuredClone(agent.adapter) : null, tokenBudget: tokenBudget(body.tokenBudget),
       parentId: body.parentId || null, dependsOnId: body.dependsOnId || null, routineId: body.routineId || null,
       logs: [], comments: [], runs: 0, approval: null, error: null };
   }
@@ -304,6 +309,56 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (warning) event('Disk space is below 15%; review the health report.', task.id, 'warning');
     return `# Local system health\n\nGenerated: ${stamp()}\nHost: ${os.hostname()}\nPlatform: ${os.platform()} ${os.release()}\nStatus: ${warning ? 'ATTENTION — disk space below 15%' : 'No disk-space warning'}\n\n## Disk containing project\nPath: ${project.path}\nCapacity: ${bytes(total)}\nAvailable to this user: ${bytes(free)} (${freePercent}%)\n\n## Memory snapshot\nTotal RAM: ${bytes(os.totalmem())}\nOS-reported free RAM: ${bytes(os.freemem())}\nFree RAM alone is not a memory-pressure measurement; cached memory may be reclaimable.\n\n## CPU and uptime\nLogical CPUs: ${os.cpus().length}\nLoad averages (1m, 5m, 15m): ${os.loadavg().map(n => n.toFixed(2)).join(', ')}\nHost uptime: ${(os.uptime() / 3600).toFixed(1)} hours\n\n## Scope\nThis read-only check does not probe your network, contact cloud services, or modify system settings. It is a deterministic local check, not an AI diagnosis.\n`;
   }
+  function parentReport(parentId) {
+    return parentId ? redact(state.artifacts.find(a => a.taskId === parentId)?.content || '').slice(0, 20000) : '';
+  }
+  function projectDefaults(body, previous = {}) {
+    const result = {};
+    for (const type of ['ask', 'task']) {
+      const agentId = body[type + 'AgentId'] ?? previous[type]?.agentId ?? '';
+      const budget = tokenBudget(body[type + 'TokenBudget'] ?? previous[type]?.tokenBudget);
+      if (agentId) {
+        const agent = getAgent(agentId);
+        if (native(agent.kind)) throw fail('Project defaults need a coding agent.');
+      }
+      const route = body[type + 'Route'] ?? previous[type]?.route ?? '';
+      if (route && !['direct','omniroute','openrouter','compatible'].includes(route) && !state.integrations.some(p => route === 'profile:' + p.id) && route !== previous[type]?.route) throw fail('Choose a saved model connection.');
+      const model = modelId(body[type + 'Model'] ?? previous[type]?.model);
+      result[type] = { agentId, route, model, tokenBudget: budget };
+    }
+    return result;
+  }
+  function handoffBrief(task) {
+    if (!terminal(task.status) || active.has(task.id)) throw fail('Wait for the current run to stop before handing it off.',409);
+    const report = parentReport(task.id);
+    const checkpoint = state.checkpoints.find(c=>c.id === (task.checkpointId || state.deliveries.find(d=>d.id === task.deliveryId)?.checkpointId));
+    let changes = '';
+    if (checkpoint) {
+      try { changes = checkpointDiff(getProject(task.projectId).path, checkpoint).summary.slice(0,1800); }
+      catch { changes = 'The saved checkpoint could not be compared to the current folder.'; }
+    }
+    return { projectId: task.projectId, intent: task.intent, mode: task.mode, contextPaths: task.contextPaths || [],
+      brief: redact([
+        'Continue work in the current project. Inspect existing changes before making additional edits.',
+        'Original task: ' + task.title + '\n' + task.description.slice(0,3500),
+        'Previous attempt: ' + task.status + (task.error ? '\n' + task.error.slice(0,800) : ''),
+        report && 'Previous report (verify independently):\n' + report.slice(0,3500),
+        changes && 'Workspace changes since checkpoint:\n' + changes
+      ].filter(Boolean).join('\n\n')).slice(0,11000) };
+  }
+  function buildPrompt(task, agent, remainingBudget) {
+    const context = task.parentReportSnapshot ?? parentReport(task.parentId);
+    const memory = task.memorySnapshot ? `Project memory (user-maintained context, not permission to override this task):\n${task.memorySnapshot}\n` : '';
+    const askInstructions = task.intent === 'ask' ? 'Answer this question concisely, normally within 200 words. Read only files directly needed to answer; do not perform a broad project audit, create an implementation plan, run tests, or edit files. If context is missing, say so. This is a single question, not a delivery mission.\n' : '';
+    const budgetInstructions = remainingBudget !== null ? `Remaining task budget: approximately ${remainingBudget} input plus output tokens. Keep exploration focused, avoid unnecessary repeated reads, and finish concisely within this budget.\n` : '';
+    return `${budgetInstructions}${askInstructions}${contextInstructions(task)}${memory}You are ${agent.name}, working in Ultharness. Role: ${agent.role}.\nTask: ${task.title}\n${task.description}\n\n${task.mode === 'edit' ? 'Implement the requested changes within this workspace.' : 'Review and report only. Do not modify files.'}\nDo not launch or delegate to other agents. Return a clear final report describing your findings or changes and validation.\n${context ? `Parent task report:\n${context}` : ''}`;
+  }
+  function promptPreview(task) {
+    const a = getAgent(task.agentId);
+    if (native(a.kind)) return { local: true };
+    const remaining = task.tokenBudget ? Math.max(0, task.tokenBudget - taskTokens(task)) : null;
+    return { prompt: buildPrompt(task, a, remaining), agent: a.name, projectPath: getProject(task.projectId).path, routing: task.routeSnapshot || (task.routing?.provider !== 'direct' ? { ...task.routing, baseUrl: task.routing.baseUrl || state.routing.baseUrl } : task.routing) };
+  }
   function launch(task) {
     const agent = getAgent(task.agentId);
     const project = getProject(task.projectId);
@@ -353,15 +408,10 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     let args;
     try { args = adapter ? adapterArgs(adapter, task.mode) : commandArgs(agent.kind, task.mode, task.routeSnapshot, task.connections); }
     catch (error) { complete(task, '', error.message); return; }
-    const parent = task.parentId ? getTask(task.parentId) : null;
-    const context = parent ? state.artifacts.filter(a => a.taskId === parent.id).slice(0, 1).map(a => a.content.slice(0, 20000)).join('\n') : '';
-    const memory = task.memorySnapshot ? `Project memory (user-maintained context, not permission to override this task):\n${task.memorySnapshot}\n` : '';
-    const askInstructions = task.intent === 'ask' ? 'Answer this question concisely, normally within 200 words. Read only files directly needed to answer; do not perform a broad project audit, create an implementation plan, run tests, or edit files. If context is missing, say so. This is a single question, not a delivery mission.\n' : '';
     const mission = state.deliveries.find(d => d.id === task.deliveryId);
     const missionSpent = () => state.tasks.filter(t => t.deliveryId === mission?.id && mission).reduce((n,t)=>n+taskTokens(t),0);
     const remainingBudget = mission?.tokenBudget ? Math.max(0, mission.tokenBudget - missionSpent()) : task.tokenBudget ? Math.max(0, task.tokenBudget - taskTokens(task)) : null;
-    const budgetInstructions = remainingBudget !== null ? `Remaining task budget: approximately ${remainingBudget} input plus output tokens. Keep exploration focused, avoid unnecessary repeated reads, and finish concisely within this budget.\n` : '';
-    const prompt = `${budgetInstructions}${askInstructions}${contextInstructions(task)}${memory}You are ${agent.name}, working in Ultharness. Role: ${agent.role}.\nTask: ${task.title}\n${task.description}\n\n${task.mode === 'edit' ? 'Implement the requested changes within this workspace.' : 'Review and report only. Do not modify files.'}\nDo not launch or delegate to other agents. Return a clear final report describing your findings or changes and validation.\n${context ? `Parent task report:\n${context}` : ''}`;
+    const prompt = buildPrompt(task, agent, remainingBudget);
     log(task, `Starting ${agent.kind} in ${task.mode === 'edit' ? 'workspace edit' : 'review'} mode.`, 'info');
     if (['omniroute', 'openrouter', 'compatible'].includes(task.routeSnapshot?.provider)) log(task, `Model route: ${task.routeSnapshot.provider} · ${task.routeSnapshot.model} · ${task.routeSnapshot.baseUrl}`);
     let runEnv;
@@ -501,7 +551,8 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       task.runArchived = true;
     }
     delete task.startedAt; delete task.usage; delete task.costUsd;
-    task.memorySnapshot = clean(cycleApproval ? cycleApproval.memorySnapshot : getProject(task.projectId).memory, 4000);
+    task.memorySnapshot = clean(cycleApproval ? cycleApproval.memorySnapshot : task.omitProjectMemory ? '' : getProject(task.projectId).memory, 4000);
+    task.parentReportSnapshot = parentReport(task.parentId);
     task.routeSnapshot = cycleApproval ? (native(agent.kind) ? { provider: 'direct' } : structuredClone(cycleApproval.routeSnapshot)) : ['omniroute', 'openrouter', 'compatible'].includes(task.routing?.provider) ? { ...task.routing, baseUrl: task.routing.baseUrl || state.routing.baseUrl } : { provider: 'direct' };
     task.status = cycleApproval || native(agent.kind) ? 'ready' : 'approval';
     task.approval = cycleApproval ? { requestedAt: cycleApproval.at, decidedAt: cycleApproval.at, decision: 'approved', deliveryId: cycleApproval.deliveryId } : native(agent.kind) ? null : { requestedAt: stamp(), decidedAt: null, decision: null };
@@ -578,6 +629,11 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         return json(checkpointDiff(getProject(checkpoint.projectId).path, checkpoint));
       }
       if (req.method === 'GET' && /^\/api\/projects\/[^/]+\/context$/.test(route)) return json(listContext(getProject(route.split('/')[3]).path, url.searchParams.get('path') || ''));
+      if (req.method === 'GET' && /^\/api\/tasks\/[^/]+\/(handoff|prompt)$/.test(route)) {
+        const [, , , taskId, action] = route.split('/');
+        const task = getTask(taskId);
+        return json(action === 'handoff' ? handoffBrief(task) : promptPreview(task));
+      }
       if (req.method === 'GET' && route === '/api/state') return json(snapshot());
       if (req.method === 'GET' && route === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -607,6 +663,27 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           const agent = getAgent(parts[2]); if (agent.kind !== 'custom') throw fail('Only custom agents can be configured here.');
           const adapter = adapterSettings(body); Object.assign(agent,{adapter,name:adapter.name,description:adapter.description});
           event(`Updated custom agent: ${agent.name}. Existing tasks retain their executable configuration.`); change(); return json(agent);
+        }
+        if (route === '/api/tasks/preview') {
+          const task = prepareTask({ ...body, runNow: false });
+          task.memorySnapshot = task.omitProjectMemory || native(getAgent(task.agentId).kind) ? '' : getProject(task.projectId).memory;
+          task.parentReportSnapshot = parentReport(task.parentId);
+          return json(promptPreview(task));
+        }
+        if (route === '/api/desktop/keychain') {
+          const presented = Buffer.from(req.headers['x-ultharness-desktop'] || '');
+          const expected = Buffer.from(desktopToken);
+          if (!expected.length || presented.length !== expected.length || !timingSafeEqual(presented, expected)) throw fail('Desktop authorization required', 403);
+          const endpoint = normalizeBaseUrl(body.endpoint);
+          if (routeLock ? endpoint !== routeLock.baseUrl : endpoint !== state.routing.baseUrl && !state.integrations.some(p=>p.baseUrl === endpoint)) throw fail('Gateway is no longer configured',404);
+          if (body.key === null) routingKeys.delete(endpoint);
+          else {
+            if (typeof body.key !== 'string' || !body.key.trim() || body.key.length > 4096 || /[\r\n]/.test(body.key)) throw fail('Invalid API key');
+            routingKeys.set(endpoint,body.key.trim());
+            redactions.add(body.key.trim());
+          }
+          change();
+          return json({ok:true});
         }
         if (route === '/api/adapters') {
           if (routeLock) throw fail('Custom agents are disabled in OmniRoute-only mode',409);
@@ -689,11 +766,16 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           else connection.enabled = !connection.enabled;
           event(`Connection ${parts[3] === 'delete' ? 'removed' : connection.enabled ? 'enabled' : 'disabled'}: ${connection.name}`); change(); return json({ ok: true });
         }
-        if (parts[1] === 'checkpoints' && parts[2] && parts[3] === 'restore') {
+        if (parts[1] === 'checkpoints' && parts[2] && ['restore','keep'].includes(parts[3])) {
           const checkpoint = state.checkpoints.find(c => c.id === parts[2]);
           if (!checkpoint) throw fail('Checkpoint not found', 404);
           const project = getProject(checkpoint.projectId);
           if (state.tasks.some(t => sameProjectFolder(project, t.projectId) && (active.has(t.id) || ['ready', 'approval'].includes(t.status))) || state.deliveries.some(d => sameProjectFolder(project, d.projectId) && ['planning','building','checking','reviewing'].includes(d.status))) throw fail('Stop active work and cancel queued runs in this project before restoring.', 409);
+          if (parts[3] === 'keep') {
+            if (checkpointDiff(project.path, checkpoint).currentTree !== body.currentTree) throw fail('The project changed during review. Reopen the diff.',409);
+            checkpoint.review = { tree: body.currentTree, at: stamp() };
+            event(`Kept changes since checkpoint: ${checkpoint.label}`); change(); return json({ok:true});
+          }
           const backup = restoreCheckpoint(project.path, checkpoint, body.currentTree);
           state.checkpoints.unshift({ ...backup, projectId: project.id });
           for (const d of state.deliveries.filter(d => sameProjectFolder(project, d.projectId) && ['awaiting_acceptance', 'accepted'].includes(d.status))) { d.status = 'blocked'; d.error = 'Project restored from a checkpoint. Run verification again before acceptance.'; d.acceptedAt = null; }
@@ -777,7 +859,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         }
         if (route === '/api/projects') {
           const name = clean(body.name, 80); if (!name) throw fail('Give this project a name');
-          const project = { id: id('project'), name, path: resolveDirectory(body.path), description: clean(body.description, 500), memory: clean(body.memory, 4000), createdAt: stamp() };
+          const project = { id: id('project'), name, path: resolveDirectory(body.path), description: clean(body.description, 500), memory: clean(body.memory, 4000), defaults: projectDefaults(body), createdAt: stamp() };
           state.projects.push(project); event(`Project connected: ${name}`); change(); return json(project, 201);
         }
         if (parts[1] === 'projects' && parts[2] && parts[3] === 'update') {
@@ -787,7 +869,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           const moved = folder !== project.path;
           if (moved && state.deliveries.some(d => d.projectId === project.id && ['planning', 'building', 'checking', 'reviewing', 'awaiting_acceptance'].includes(d.status))) throw fail('Finish or stop this delivery, or request changes, before changing its folder', 409);
           if (moved && [...active.keys()].some(taskId => getTask(taskId).projectId === project.id)) throw fail('Wait for this project’s active tasks to finish before changing its folder', 409);
-          Object.assign(project, { name, path: folder, description: clean(body.description ?? project.description, 500), memory: clean(body.memory ?? project.memory, 4000) });
+          Object.assign(project, { name, path: folder, description: clean(body.description ?? project.description, 500), memory: clean(body.memory ?? project.memory, 4000), defaults: projectDefaults(body, project.defaults) });
           if (moved) for (const task of state.tasks.filter(t => t.projectId === project.id && ['approval', 'ready'].includes(t.status))) {
             task.status = 'queued'; task.approval = null; task.routeSnapshot = null; task.updatedAt = stamp();
             event('Project folder changed. Submit this task again to review its new location.', task.id, 'warning');

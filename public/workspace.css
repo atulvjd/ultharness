@@ -160,3 +160,14 @@ select { background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; scroll-behavior:auto!important; } }
 
 @media(min-width:861px) { .workspace-search>span,.workspace-search kbd { display:inline; } }
+
+.change-file { padding: .8rem 0; border-top: 1px solid var(--line, #353f51); }
+.change-file summary { cursor: pointer; overflow-wrap: anywhere; }
+.split-diff { max-height: 28rem; overflow: auto; margin-top: .65rem; }
+.split-diff table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.split-diff th, .split-diff td { padding: .25rem .5rem; text-align: left; vertical-align: top; }
+.split-diff td { font: .78rem/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.split-diff td.removed { background: rgba(255, 90, 105, .15); }
+.split-diff td.added { background: rgba(79, 214, 153, .15); }
+.split-diff td.diff-hunk { background: rgba(127, 173, 237, .13); }
+.split-diff th { position: sticky; top: 0; background: #222a3c; }
