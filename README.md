@@ -320,3 +320,13 @@ Adapters inherit a small environment for the current user and local configuratio
 Plain text adapters support Ask, tasks and workflows but report unknown token usage and cannot meet required-tool tasks. Custom mission agents require edit arguments and a JSONL wrapper that records tool use. MCP servers for custom agents remain configured in the vendor CLI; built-in source connections continue supporting native runners. Configuration readiness checks never execute the agent or verify authentication.
 
 See [the adapter contract](docs/AGENT_ADAPTERS.md) for the event format, failure behavior and compatibility boundaries. Import opens a review form; export includes configuration only. The Overview also includes focused task starters with editable instructions and token budgets.
+
+## Desktop setup and review
+
+- Open **Apps & gateways → Open setup guide** to choose a signed-in CLI, an API gateway, or an installed adapter. Catalog checks list available model IDs. A trial creates a normal task with its own approval.
+- Edit a project to set separate agent, model connection, model, and token budget defaults for **Quick Ask** and **New task**. Adjust them in the task form as needed.
+- **Preview initial context** shows the prompt Ultharness assembles. Focused context lists the selected paths, and **Omit project memory** excludes saved memory from that run. The CLI can add its own instructions and read files after approval.
+- **Continue with another agent** on a stopped task creates a linked task with an editable brief, prior report excerpt, and checkpoint summary when available. Review the transfer before approval. The new task starts its own run and budget.
+- **Review changes** shows a side-by-side checkpoint diff and the latest recorded verification for a delivery when available. Keeping changes records the reviewed file state. Rollback requires confirmation and makes a recovery checkpoint.
+- **Manage Keychain key** saves a Mac gateway key for the exact endpoint. Saved keys load on launch. Endpoints shared by multiple profiles use the same key.
+- **Ultharness → Check for Updates** checks GitHub for a newer installer for your Mac. The app verifies the asset digest and reveals the downloaded DMG in Finder for installation.
