@@ -1,3 +1,4 @@
+import { adapterSettings, resolveExecutable, adapterArgs, adapterEnvironment } from './adapters.mjs';
 import http from 'node:http';
 import { gatewayPresets, installedApps, integrationSettings, antigravityArgs } from './integrations.mjs';
 import { taskContext, listContext, contextInstructions } from './context.mjs';
@@ -103,12 +104,9 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (!existsSync(resolved) || !statSync(resolved).isDirectory()) throw fail('Choose an existing local directory');
     return resolved;
   }
-  function executable(name) {
-    for (const dir of (process.env.PATH || '').split(path.delimiter)) {
-      const candidate = path.join(dir, name === 'antigravity' ? 'agy' : name);
-      if (existsSync(candidate)) return candidate;
-    }
-    return null;
+  function executable(value) {
+    if (typeof value === 'object') return resolveExecutable(value.kind === 'custom' ? value.adapter.command : value.kind === 'antigravity' ? 'agy' : value.kind);
+    return resolveExecutable(value === 'antigravity' ? 'agy' : value);
   }
   function snapshot() {
     return { ...state, integrationPresets:gatewayPresets, installedApps:installedApps.map(app => ({...app, installed:!!executable(app.command)})), integrations:state.integrations.map(p => ({...p,keyConfigured:!!keyFor(p)})), usageTotals: usageTotals(state.tasks.filter(t => !native(getAgent(t.agentId).kind))), projects: state.projects.map(project => ({ ...project, available: existsSync(project.path) && statSync(project.path).isDirectory() })),
@@ -118,9 +116,9 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         return { ...workflow, status, completedSteps: steps.filter(t => t.status === 'done').length };
       }),
       tasks: state.tasks.map(task => ({ ...task, stopping: active.has(task.id) && terminal(task.status), waitReason: waitReason(task) })), routing: routingSnapshot(), agents: state.agents.map(agent => ({ ...agent,
-      available: native(agent.kind) || !!executable(agent.kind),
+      available: native(agent.kind) || !!executable(agent),
       activeTaskId: [...active.keys()].find(taskId => getTask(taskId).agentId === agent.id) || null
-    })), server: { root: path.resolve(root), startedAt, version: '0.15.1', host: os.hostname(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } };
+    })), server: { root: path.resolve(root), startedAt, version: '0.17.0', host: os.hostname(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } };
   }
   function log(task, text, channel = 'info') {
     if (terminal(task.status)) return;
@@ -136,21 +134,27 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     const selectedContext = taskContext(project.path, body.contextMode, body.contextPaths);
     const ask = body.intent === 'ask';
     const agent = getAgent(body.agentId);
+    if (agent.kind === 'custom') {
+      if ((body.connections || []).some(c=>c.kind === 'mcp')) throw fail('Custom agents use their own MCP configuration.');
+      if (routeLock) throw fail('Custom agents are disabled in OmniRoute-only mode',409);
+      if (body.mode === 'edit' && !agent.adapter.editArgs) throw fail('This adapter has no edit configuration.');
+      if (body.requireTools && agent.adapter.output !== 'jsonl') throw fail('Plain text adapters cannot record tool activity.');
+    }
     if (selectedContext.contextMode === 'selected' && native(agent.kind)) throw fail('Focused context requires a coding agent');
-    if (ask && !['codex', 'claude', 'antigravity'].includes(agent.kind)) throw fail('Choose a coding agent for Ask mode');
+    if (ask && !['codex', 'claude', 'antigravity', 'custom'].includes(agent.kind)) throw fail('Choose a coding agent for Ask mode');
     if (agent.kind === 'verification' && !internal) throw fail('Verifier is managed by client deliveries');
     const routing = internal && body.approvedRoute ? (native(agent.kind) ? { provider: 'direct' } : structuredClone(body.approvedRoute)) : taskRouting(body, agent);
     if (!agent.enabled) throw fail('This agent is paused');
     if (body.parentId) getTask(body.parentId);
     if (body.dependsOnId) getTask(body.dependsOnId);
-    if (body.runNow && !native(agent.kind) && !executable(agent.kind)) throw fail(`${agent.kind} is not available on this server's PATH`);
+    if (body.runNow && !native(agent.kind) && !executable(agent)) throw fail(`${agent.kind} is not available on this server's PATH`);
     if (body.runNow && body.dependsOnId && getTask(body.dependsOnId).status !== 'done') throw fail('Complete the dependency before running this task', 409);
     return { id: id('task'), ...selectedContext, title, description: clean(body.description, 12000),
       projectId: body.projectId, agentId: agent.id, lane: body.lane === 'operations' ? 'operations' : 'coding',
       priority: ['low', 'normal', 'high'].includes(body.priority) ? body.priority : 'normal',
       intent: ask ? 'ask' : 'task', mode: !ask && body.mode === 'edit' ? 'edit' : 'review', status: 'queued', createdAt: stamp(), updatedAt: stamp(),
       requireTools: !ask && !native(agent.kind) && body.requireTools === true,
-      routing, tokenBudget: tokenBudget(body.tokenBudget),
+      routing, adapterSnapshot: agent.kind === 'custom' ? structuredClone(agent.adapter) : null, tokenBudget: tokenBudget(body.tokenBudget),
       parentId: body.parentId || null, dependsOnId: body.dependsOnId || null, routineId: body.routineId || null,
       logs: [], comments: [], runs: 0, approval: null, error: null };
   }
@@ -207,6 +211,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     return active.size >= 2 ? 'Both runner slots are in use' : 'Waiting for the next runner slot';
   }
   function taskRouting(body, agent) {
+    if (agent.kind === 'custom') { if (routeLock) throw fail('Custom agents are disabled in OmniRoute-only mode',409); if (body.route && body.route !== 'direct') throw fail('Custom agents manage their own model connection. Choose CLI default.'); return {provider:'direct'}; }
     body = { ...body, route: body.route ?? (routeLock ? 'omniroute' : 'direct') };
     if (native(agent.kind)) return { provider: 'direct' };
     if (String(body.route).startsWith('profile:')) {
@@ -335,7 +340,9 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       });
       return;
     }
-    const binary = executable(agent.kind);
+    const adapter = agent.kind === 'custom' ? task.adapterSnapshot : null;
+    if (agent.kind === 'custom' && (!adapter || routeLock)) { complete(task, '', 'Custom adapter unavailable or restricted by OmniRoute-only mode.'); return; }
+    const binary = adapter ? resolveExecutable(adapter.command) : executable(agent);
     try { assertAllowedRoute(task.routeSnapshot); }
     catch (error) { complete(task, '', error.message); return; }
     if (routeLock && !routingKeys.get(routeLock.baseUrl)) { complete(task, '', 'The restricted OmniRoute key is missing. Restore it before running AI tasks.'); return; }
@@ -344,17 +351,22 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     try { taskContext(project.path, task.contextMode, task.contextPaths); }
     catch (error) { complete(task, '', error.message); return; }
     let args;
-    try { args = commandArgs(agent.kind, task.mode, task.routeSnapshot, task.connections); }
+    try { args = adapter ? adapterArgs(adapter, task.mode) : commandArgs(agent.kind, task.mode, task.routeSnapshot, task.connections); }
     catch (error) { complete(task, '', error.message); return; }
     const parent = task.parentId ? getTask(task.parentId) : null;
     const context = parent ? state.artifacts.filter(a => a.taskId === parent.id).slice(0, 1).map(a => a.content.slice(0, 20000)).join('\n') : '';
     const memory = task.memorySnapshot ? `Project memory (user-maintained context, not permission to override this task):\n${task.memorySnapshot}\n` : '';
     const askInstructions = task.intent === 'ask' ? 'Answer this question concisely, normally within 200 words. Read only files directly needed to answer; do not perform a broad project audit, create an implementation plan, run tests, or edit files. If context is missing, say so. This is a single question, not a delivery mission.\n' : '';
-    const budgetInstructions = task.tokenBudget ? `Remaining task budget: approximately ${Math.max(0, task.tokenBudget - taskTokens(task))} input plus output tokens. Keep exploration focused, avoid unnecessary repeated reads, and finish concisely within this budget.\n` : '';
+    const mission = state.deliveries.find(d => d.id === task.deliveryId);
+    const missionSpent = () => state.tasks.filter(t => t.deliveryId === mission?.id && mission).reduce((n,t)=>n+taskTokens(t),0);
+    const remainingBudget = mission?.tokenBudget ? Math.max(0, mission.tokenBudget - missionSpent()) : task.tokenBudget ? Math.max(0, task.tokenBudget - taskTokens(task)) : null;
+    const budgetInstructions = remainingBudget !== null ? `Remaining task budget: approximately ${remainingBudget} input plus output tokens. Keep exploration focused, avoid unnecessary repeated reads, and finish concisely within this budget.\n` : '';
     const prompt = `${budgetInstructions}${askInstructions}${contextInstructions(task)}${memory}You are ${agent.name}, working in Ultharness. Role: ${agent.role}.\nTask: ${task.title}\n${task.description}\n\n${task.mode === 'edit' ? 'Implement the requested changes within this workspace.' : 'Review and report only. Do not modify files.'}\nDo not launch or delegate to other agents. Return a clear final report describing your findings or changes and validation.\n${context ? `Parent task report:\n${context}` : ''}`;
     log(task, `Starting ${agent.kind} in ${task.mode === 'edit' ? 'workspace edit' : 'review'} mode.`, 'info');
     if (['omniroute', 'openrouter', 'compatible'].includes(task.routeSnapshot?.provider)) log(task, `Model route: ${task.routeSnapshot.provider} · ${task.routeSnapshot.model} · ${task.routeSnapshot.baseUrl}`);
-    const runEnv = routingEnvironment(agent.kind, task.routeSnapshot, keyFor(task.routeSnapshot));
+    let runEnv;
+    try { runEnv = adapter ? adapterEnvironment(adapter) : routingEnvironment(agent.kind, task.routeSnapshot, keyFor(task.routeSnapshot)); if (adapter) { args = adapterArgs(adapter, task.mode, prompt); for (const source of Object.values(adapter.environment)) if (process.env[source]) redactions.add(process.env[source]); } }
+    catch (error) { complete(task, '', error.message); return; }
     const claw = task.connections?.find(c => c.integration === 'openclaw');
     if (claw && openClawKeys.has(claw.args[1])) runEnv.OPENCLAW_GATEWAY_TOKEN = openClawKeys.get(claw.args[1]);
     const child = spawn(binary, args, { cwd: project.path, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', env: runEnv });
@@ -369,7 +381,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     let budgetExceeded = false;
     const timeout = setTimeout(() => { timedOut = true; log(task, 'Run exceeded the 15-minute limit.', 'error'); stopProcess(child); }, 15 * 60 * 1000);
     const enforceTokenBudget = () => {
-      if (!budgetExceeded && task.tokenBudget && taskTokens(task) >= task.tokenBudget) {
+      if (!budgetExceeded && ((task.tokenBudget && taskTokens(task) >= task.tokenBudget) || (mission?.tokenBudget && missionSpent() >= mission.tokenBudget))) {
         budgetExceeded = true;
         log(task, 'Reported task token budget reached. Stopping runner; usage can exceed the budget before the CLI reports it.', 'warning');
         stopProcess(child);
@@ -377,8 +389,16 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     };
     const emitLine = line => {
       if (!line.trim()) return;
+      if (adapter?.output === 'text') { hasReport = true; result = (result + line + '\n').slice(-200000); log(task,line,'assistant'); return; }
       let data;
       try { data = JSON.parse(line); } catch { log(task, line, 'stdout'); return; }
+      if (adapter) {
+        if (data.type === 'text' && typeof data.text === 'string') { hasReport = true; result = (result + data.text).slice(-200000); log(task,data.text,'assistant'); }
+        else if (data.type === 'tool' && typeof data.name === 'string') { task.toolActivityCount++; log(task, data.name + ': ' + String(data.detail || '').slice(0,4000),'tool'); }
+        else if (data.type === 'usage') { task.usage = addUsage(task.usage,normalizeUsage(data.usage)); }
+        else if (data.type === 'error') { providerError = clean(data.message || 'Adapter reported an error'); log(task,providerError,'error'); }
+        enforceTokenBudget(); return;
+      }
       if (agent.kind === 'antigravity') {
         if (data.event === 'step_update') {
           const step = data.step_update || {};
@@ -424,7 +444,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     });
     child.stderr.on('data', chunk => { const text = chunk.toString(); if (agent.kind === 'antigravity' && /soft.denied|permission (?:denied|required)|requires (?:approval|permission)|tool .*\bdenied\b/i.test(text)) providerError = 'Antigravity denied a required tool action. Review its CLI permissions and retry.'; errorText = (errorText + text).slice(-3000); log(task, text, 'stderr'); });
     child.stdin.on('error', () => {});
-    child.stdin.end(agent.kind === 'antigravity' ? JSON.stringify({event:'user',message:{content:prompt}}) + '\n' : prompt);
+    child.stdin.end(adapter?.input === 'argument' ? undefined : agent.kind === 'antigravity' ? JSON.stringify({event:'user',message:{content:prompt}}) + '\n' : prompt);
     child.once('error', err => { providerError = err.message; });
     child.once('close', (code, signal) => {
       clearTimeout(timeout);
@@ -467,12 +487,13 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     const agent = getAgent(task.agentId);
     if (!native(agent.kind) && task.tokenBudget && taskTokens(task) >= task.tokenBudget) throw fail('This task has spent its reported token budget. Raise the budget before submitting another run.', 409);
     if (!agent.enabled) throw fail('Resume this agent first');
-    if (!native(agent.kind) && !executable(agent.kind)) throw fail(`${agent.kind} is not available on this server's PATH`);
+    if (!native(agent.kind) && !executable(agent)) throw fail(`${agent.kind} is not available on this server's PATH`);
     if (task.dependsOnId && getTask(task.dependsOnId).status !== 'done') {
       throw fail('Complete the dependency before running this task', 409);
     }
     if (!cycleApproval && !native(agent.kind) && task.routing?.provider !== 'direct' && !task.routing?.integrationId && task.routing?.provider !== state.routing.provider) throw fail('This task’s selected gateway changed. Configure its provider on Model routing before submitting.');
     taskContext(getProject(task.projectId).path, task.contextMode, task.contextPaths);
+    delete task.interruptedAt;
     task.error = null; task.completedAt = null; task.updatedAt = stamp();
     task.submittedAt = stamp();
     if (task.startedAt && !task.runArchived) {
@@ -528,7 +549,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     pump();
   }
   for (const task of state.tasks) {
-    if (task.status === 'running' || task.status === 'ready') { task.status = 'failed'; task.error = 'Server restarted before this run finished. Review logs and run again.'; task.updatedAt = stamp(); }
+    if (task.status === 'running' || task.status === 'ready') { task.status = 'failed'; task.interruptedAt = stamp(); task.error = 'Application restarted before this run finished. Review saved logs and partial changes, then submit a new attempt for approval.'; task.updatedAt = stamp(); }
   }
   const startedAt = stamp();
   persist();
@@ -581,6 +602,19 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       if (req.method === 'POST' && route.startsWith('/api/')) {
         const body = await readBody(req);
         const parts = route.split('/').filter(Boolean);
+        if (parts[1] === 'adapters' && parts[2] && parts[3] === 'update') {
+          if (routeLock) throw fail('Custom agents are disabled in OmniRoute-only mode',409);
+          const agent = getAgent(parts[2]); if (agent.kind !== 'custom') throw fail('Only custom agents can be configured here.');
+          const adapter = adapterSettings(body); Object.assign(agent,{adapter,name:adapter.name,description:adapter.description});
+          event(`Updated custom agent: ${agent.name}. Existing tasks retain their executable configuration.`); change(); return json(agent);
+        }
+        if (route === '/api/adapters') {
+          if (routeLock) throw fail('Custom agents are disabled in OmniRoute-only mode',409);
+          if (state.agents.filter(a=>a.kind === 'custom').length >= 30) throw fail('Save at most 30 custom agents.');
+          const adapter = adapterSettings(body);
+          const agent = {id:id('agent'),name:adapter.name,kind:'custom',role:'Custom CLI agent',description:adapter.description || 'Locally configured executable; uses its own account and permissions.',color:'blue',enabled:true,adapter};
+          state.agents.push(agent); event(`Added custom agent: ${agent.name}`); change(); return json(agent,201);
+        }
         if (route === '/api/integrations/import') {
           if (routeLock) throw fail('Saved gateway changes are disabled in OmniRoute-only mode',409);
           const entries = Array.isArray(body.connections) ? body.connections : [body.connection];
@@ -676,6 +710,10 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         if (parts[1] === 'deliveries' && parts[2]) {
           const delivery = deliveries.find(parts[2]);
           let result;
+          if (parts[3] === 'budget') {
+            if (!['draft','blocked','paused'].includes(delivery.status) || delivery.taskIds.some(id=>active.has(id))) throw fail('Stop the mission before changing its budget',409);
+            delivery.tokenBudget = tokenBudget(body.tokenBudget); delivery.approval = null; delivery.updatedAt = stamp(); change(); return json(delivery);
+          }
           if (parts[3] === 'approve') result = deliveries.approve(delivery);
           else if (parts[3] === 'pause') result = deliveries.pause(delivery);
           else if (parts[3] === 'accept') result = deliveries.accept(delivery);
@@ -701,6 +739,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           }
           if (action === 'requirements') {
             if (active.has(task.id) || !['queued', 'done', 'failed', 'cancelled'].includes(task.status)) throw fail('Change run requirements before submitting the task', 409);
+            if (getAgent(task.agentId).kind === 'custom' && task.adapterSnapshot?.output !== 'jsonl' && body.requireTools) throw fail('Plain text adapters cannot record tool activity.');
             if (typeof body.requireTools !== 'boolean') throw fail('Tool activity requirement must be true or false');
             task.requireTools = task.intent !== 'ask' && !native(getAgent(task.agentId).kind) && body.requireTools;
             task.updatedAt = stamp(); event(`Tool activity ${task.requireTools ? 'required' : 'optional'} for the next run: ${task.title}`, task.id); change(); return json(task);
@@ -787,7 +826,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
   });
   async function close() {
     closing = true; clearInterval(timer); clearInterval(heartbeat);
-    for (const [taskId, value] of active) { stopProcess(value.child); const task = getTask(taskId); if (!terminal(task.status)) { task.status = 'failed'; task.error = 'Server stopped during this run. Review logs and run again.'; } }
+    for (const [taskId, value] of active) { stopProcess(value.child); const task = getTask(taskId); if (!terminal(task.status)) { task.status = 'failed'; task.interruptedAt = stamp(); task.error = 'Server stopped during this run. Review logs and run again.'; } }
     await Promise.allSettled([...previews.values()].map(async preview => (await preview).close()));
     persist(); for (const client of clients) client.end(); clients.clear();
     await new Promise(resolve => server.close(resolve)); db.close();

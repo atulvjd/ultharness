@@ -1,3 +1,4 @@
+import { tokenBudget, taskTokens } from './usage.mjs';
 import { existsSync, statSync, realpathSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -119,7 +120,7 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
     const title = text(body.title, 160), brief = text(body.brief, 16000);
     if (!title || !brief) throw bad('Add a project title and client brief');
     getProject(body.projectId);
-    for (const agentId of [body.builderId, body.reviewerId]) if (!['codex', 'claude', 'antigravity'].includes(getAgent(agentId).kind)) throw bad('Choose a coding agent for building and reviewing');
+    for (const agentId of [body.builderId, body.reviewerId]) if (!['codex', 'claude', 'antigravity', 'custom'].includes(getAgent(agentId).kind)) throw bad('Choose a coding agent for building and reviewing');
     if (!Array.isArray(body.criteria) || !body.criteria.length || body.criteria.length > 30 || body.criteria.some(c => typeof c !== 'string' || !c.trim() || c.length > 1000)) throw bad('Provide 1–30 specific acceptance criteria, one per line');
     if (!Array.isArray(body.checks) || !body.checks.length || body.checks.length > 12) throw bad('Add 1–12 automated checks');
     if (!Array.isArray(body.connectionIds || []) || (body.connectionIds || []).length > 20) throw bad('Choose at most 20 connections');
@@ -130,6 +131,7 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
     });
     if (connections.some(c => c.kind === 'mcp') && [body.builderId,body.reviewerId].some(agentId => getAgent(agentId).kind === 'antigravity')) throw bad('Antigravity uses its own tools; remove Ultharness connections for this delivery.');
     if (new Set(connections.filter(c => c.integration === 'openclaw').map(c => c.args[1])).size > 1) throw bad('Select a single OpenClaw gateway per mission');
+    for (const agentId of [body.builderId,body.reviewerId]) { const a = getAgent(agentId); if (a.kind === 'custom' && (a.adapter.output !== 'jsonl' || !a.adapter.editArgs)) throw bad('Mission adapters require JSONL tool records and an edit configuration.'); if (a.kind === 'custom' && connections.some(c=>c.kind === 'mcp')) throw bad('Custom agents use their own MCP setup; use reference connections here.'); }
     const persistent = body.runPolicy === 'persistent';
     const maxRepairs = Number(body.maxRepairs ?? (persistent ? 100 : 2));
     if (!Number.isInteger(maxRepairs) || maxRepairs < 0 || maxRepairs > (persistent ? 100 : 5)) throw bad(persistent ? 'Choose 0–100 repair attempts' : 'Choose 0–5 repair attempts');
@@ -140,7 +142,7 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
     // Validate route and model before persisting a draft, without submitting a job.
     const route = prepareTask({ title, projectId: body.projectId, agentId: body.builderId, route: body.route, model: body.model }).routing;
     const delivery = { id: uid('delivery'), title, client: text(body.client, 120), brief,
-      projectId: body.projectId, builderId: body.builderId, reviewerId: body.reviewerId, routing: route,
+      projectId: body.projectId, builderId: body.builderId, reviewerId: body.reviewerId, routing: route, tokenBudget: tokenBudget(body.tokenBudget),
       criteria: body.criteria.map((criterion, i) => ({ id: `AC-${i + 1}`, text: criterion.trim() })), checks: body.checks.map(checkSettings), connections,
       runPolicy: persistent ? 'persistent' : 'bounded', maxMinutes, recoveryAttempts: 0, maxRecoveries: persistent ? 3 : 0, checkpoints: [],
       maxRepairs, repairs: 0, status: 'draft', phase: null, createdAt: now(), updatedAt: now(), taskIds: [], attempts: [], currentTaskId: null, error: null, feedback: '', approval: null };
@@ -151,7 +153,7 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
     if (!aim) throw bad('Describe your aim first');
     const project = getProject(body.projectId);
     if (state.deliveries.some(d => d.projectId === project.id && [...liveStates, 'awaiting_acceptance'].includes(d.status))) throw bad('Finish or stop the current delivery in this project first', 409);
-    const runners = state.agents.filter(a => ['codex','claude','antigravity'].includes(a.kind) && a.enabled && executable(a.kind));
+    const runners = state.agents.filter(a => ['codex','claude','antigravity','custom'].includes(a.kind) && a.enabled && executable(a));
     if (body.builderId && !runners.some(a => a.id === body.builderId)) throw bad('The selected builder is unavailable. Install and enable it first.');
     if (body.reviewerId && !runners.some(a => a.id === body.reviewerId)) throw bad('The selected reviewer is unavailable. Install and enable it first.');
     const builder = runners.find(a => a.id === body.builderId) || runners.find(a => a.kind === 'codex') || runners[0];
@@ -191,16 +193,18 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
     const reviewFormat = `Independently inspect the actual project files and check results. Do not trust the builder's claims. Use tools. Assess every acceptance criterion including visual/responsive requirements; if you cannot verify one, fail it and explain what evidence is missing. Report blockers and weakened tests. Return a final fenced JSON object of this exact shape:\n${JSON.stringify({ verdict: 'pass OR reject', summary: 'Findings and required fixes', criteria: delivery.criteria.map(c => ({ id: c.id, status: 'pass OR fail', evidence: 'Concrete file:line, test, or browser observation; never an invented result' })) }, null, 2)}`;
     const planInstructions = `Inspect the actual project first and read accessible supplied references. Infer a complete implementation plan and measurable standards from the ORIGINAL AIM. Do not modify project files. Resolve routine design choices from context. Identify missing access as a blocker. Select meaningful finite verification checks appropriate to this project: file assertions and/or npm scripts named build, test, check, lint, typecheck or verify (suffixes allowed). Scripts can be existing or ones the builder must add; never choose deployment or long-running dev commands. For website work include browser interaction, accessibility and responsive evidence in the criteria. Return a final fenced JSON object: {"summary":"Implementation plan and assumptions", "criteria":["Measurable requirement"], "checks":[{"kind":"file","file":"actual/entry.html"},{"kind":"npm","script":"test"}]}. Choose real paths and scripts for this project, not illustrative paths. Keep the original aim intact.`;
     const description = `${scope(delivery)}\n${planning ? planInstructions : reviewing ? reviewFormat : checking ? 'Execute the approved file assertions and npm verification scripts. Record exit status and output.' : 'Create a short implementation plan, then complete the requested deliverable in this project folder. Continue from existing work and saved evidence. Resolve routine implementation choices yourself. If a repair repeats a failed approach, diagnose the cause and change the approach; do not repeat the same edits blindly. Inspect the existing code first. Keep the work coherent and usable. Finish with changed files, checks, remaining issues, and local run instructions.'}\n${delivery.feedback ? `\nPREVIOUS CHECK/REVIEW FEEDBACK — address every failure:\n${delivery.feedback}` : ''}`;
+    if (!checking && delivery.tokenBudget && state.tasks.filter(t => t.deliveryId === delivery.id).reduce((n,t)=>n+taskTokens(t),0) >= delivery.tokenBudget) throw bad('Shared mission token budget exhausted. Revise the budget before restarting.',409);
     const task = prepareTask({ title: `${planning ? 'Plan' : reviewing ? 'Review' : checking ? 'Verify' : delivery.repairs ? 'Repair' : 'Build'}: ${delivery.title}`, description, projectId: delivery.projectId,
       agentId, deliveryCheck: checking, mode: phase === 'building' ? 'edit' : 'review', requireTools: !checking,
       route: delivery.routing.integrationId ? `profile:${delivery.routing.integrationId}` : delivery.routing.provider, model: delivery.routing.model, approvedRoute: delivery.approval.routeSnapshot, priority: 'high' });
     // Delivery prompts are intentionally longer than ordinary task notes.
     task.description = description;
     task.deliveryId = delivery.id; task.deliveryPhase = phase;
+    if (getAgent(agentId).kind === 'custom') task.adapterSnapshot = clone(delivery.approval.adapters[agentId]);
     if (checking) task.checks = clone(delivery.checks);
     // Reviews use file tools and the same selected OpenClaw inspection bridge.
     task.connections = checking ? [] : reviewing ? clone(delivery.connections.filter(c => c.integration === 'openclaw')) : clone(delivery.connections);
-    if (!checking && !executable(getAgent(agentId).kind)) throw bad('The selected CLI is no longer available');
+    if (!checking && !executable(getAgent(agentId))) throw bad('The selected CLI is no longer available');
     if (!checking && ++delivery.approval.agentRuns > delivery.approval.maxAgentRuns) throw bad('Approved agent-run limit reached', 409);
     insertTask(task); submitTask(task, { ...delivery.approval, deliveryId: delivery.id });
     delivery.status = phase; delivery.phase = phase; delivery.currentTaskId = task.id; delivery.taskIds.push(task.id);
@@ -215,12 +219,12 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
     if (delivery.taskIds.some(taskId => active.has(taskId))) throw bad('Wait for the previous delivery runner to stop', 409);
     for (const agentId of [delivery.builderId, delivery.reviewerId]) {
       const agent = getAgent(agentId);
-      if (!agent.enabled || !executable(agent.kind)) throw bad(`Install and enable ${agent.name} before starting`);
+      if (!agent.enabled || !executable(agent)) throw bad(`Install and enable ${agent.name} before starting`);
     }
     if (state.deliveries.some(d => d.id !== delivery.id && d.projectId === delivery.projectId && [...liveStates, 'awaiting_acceptance'].includes(d.status))) throw bad('Another delivery is using this project', 409);
     if (delivery.repairLimitReached) throw bad('Repair limit reached. Save a revised brief to start another cycle', 409);
     if (delivery.routing.provider !== 'direct' && !delivery.routing.integrationId && delivery.routing.provider !== (state.routing.provider || 'omniroute')) throw bad('Configure the brief’s selected provider on Model routing before approving this cycle');
-    delivery.approval = { memorySnapshot: text(project.memory, 4000), at: now(), projectPath: project.path, routeSnapshot: ['omniroute', 'openrouter', 'compatible'].includes(delivery.routing.provider) ? { ...delivery.routing, baseUrl: delivery.routing.baseUrl || state.routing.baseUrl } : { provider: 'direct' },
+    delivery.approval = { adapters: Object.fromEntries([delivery.builderId,delivery.reviewerId].filter(id=>getAgent(id).kind === 'custom').map(id=>[id,clone(getAgent(id).adapter)])), memorySnapshot: text(project.memory, 4000), at: now(), projectPath: project.path, routeSnapshot: ['omniroute', 'openrouter', 'compatible'].includes(delivery.routing.provider) ? { ...delivery.routing, baseUrl: delivery.routing.baseUrl || state.routing.baseUrl } : { provider: 'direct' },
       reviewStart: delivery.attempts.length, agentRuns: 0, maxAgentRuns: (delivery.mission && !delivery.planned ? 1 : 0) + 2 * (delivery.maxRepairs + 1) + (delivery.maxRecoveries || 0), scope: delivery.mission ? 'Plan standards from the aim, build, run finite local checks, review and repair within the limit; no publication or external writes' : 'Build, local checks and review; no deployment or external writes' };
     if (!delivery.deadlineAt) delivery.deadlineAt = new Date(Date.now() + (delivery.maxMinutes || 120) * 60000).toISOString();
     if (Date.parse(delivery.deadlineAt) <= Date.now()) throw bad('Run time budget exhausted. Create a revised mission with a new budget.', 409);
@@ -314,7 +318,7 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
   function report(delivery) {
     return `# ${delivery.title}\n\nClient: ${delivery.client || 'Not named'}\nStatus: ${delivery.status}\n\n${scope(delivery)}\n\n## Review history\n${delivery.attempts.map(a => `### ${a.at} — ${a.verdict}\n${a.summary}\n${a.criteria.map(c => `- ${c.id}: ${c.status} — ${c.evidence}`).join('\n')}`).join('\n\n') || 'No review yet.'}\n\n## Task evidence\n${delivery.taskIds.map(taskId => `${artifactFor(taskId)}`).join('\n\n---\n\n')}\n\n${delivery.acceptedAt ? `Accepted by the workspace owner: ${delivery.acceptedAt}` : 'Awaiting owner acceptance. AI review is an assessment, not a guarantee.'}\n`;
   }
-  for (const delivery of state.deliveries) if (liveStates.includes(delivery.status) && !(delivery.runPolicy === 'persistent' && delivery.approval && Date.parse(delivery.deadlineAt) > Date.now())) { delivery.status = 'blocked'; delivery.error = 'Server restarted during delivery. Review the evidence and approve a new attempt.'; }
+  for (const delivery of state.deliveries) if (liveStates.includes(delivery.status)) { delivery.status = 'blocked'; delivery.error = 'Server restarted during delivery. Review the evidence and approve a new attempt.'; }
   return { find, create, mission, approve, advance, pause, accept, reject, report, block };
 }
 
