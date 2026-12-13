@@ -1,12 +1,17 @@
 import AppKit
 import WebKit
+import UserNotifications
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, UNUserNotificationCenterDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var engine: Process?
     private var services: [Process] = []
+    private var notificationTimer: Timer?
+    private var taskStatuses: [String: String] = [:]
+    private var notificationsPrimed = false
+    private var notificationPollPending = false
     private var output = ""
     private var log: FileHandle?
     private var baseURL: URL?
@@ -30,7 +35,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             if !FileManager.default.fileExists(atPath: logURL.path) { FileManager.default.createFile(atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
             log = try FileHandle(forWritingTo: logURL)
             try log?.seekToEnd()
+            UNUserNotificationCenter.current().delegate = self
             configureMenus()
+            if !smoke {
+                notificationTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+                    Task { @MainActor in self?.pollTaskNotifications() }
+                }
+            }
             let configuration = WKWebViewConfiguration()
             webView = WKWebView(frame: .zero, configuration: configuration)
             webView.navigationDelegate = self
@@ -67,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let bar = NSMenu()
         let appItem = NSMenuItem(); let appMenu = NSMenu()
         appMenu.addItem(item("About Ultharness", #selector(about)))
+        appMenu.addItem(item("Enable Task Notifications…", #selector(enableNotifications)))
         appMenu.addItem(.separator())
         appMenu.addItem(item("Quit Ultharness", #selector(quit), "q"))
         appItem.submenu = appMenu; bar.addItem(appItem)
@@ -97,6 +109,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         servicesMenu.addItem(item("Start Installed Ollama", #selector(startOllama)))
         servicesItem.submenu = servicesMenu; bar.addItem(servicesItem)
         NSApp.mainMenu = bar
+    }
+
+    @objc private func enableNotifications() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
+            Task { @MainActor in
+                let alert = NSAlert()
+                alert.messageText = granted ? "Task notifications enabled" : "Task notifications are unavailable"
+                alert.informativeText = error?.localizedDescription ?? (granted ? "Ultharness will notify you of task completion, failures and approvals while running." : "Allow Ultharness notifications in macOS System Settings → Notifications.")
+                alert.runModal()
+            }
+        }
+    }
+
+    private func pollTaskNotifications() {
+        guard baseURL != nil, webView != nil, !notificationPollPending else { return }
+        notificationPollPending = true
+        webView.evaluateJavaScript("window.ultharnessTaskStatuses || null") { [weak self] result, _ in
+            guard let self else { return }
+            self.notificationPollPending = false
+            guard let tasks = result as? [[String: String]] else { return }
+            for task in tasks {
+                guard let id = task["id"], let status = task["status"] else { continue }
+                let previous = self.taskStatuses[id]
+                self.taskStatuses[id] = status
+                guard self.notificationsPrimed, previous != status,
+                      ["done", "failed", "approval"].contains(status) else { continue }
+                let content = UNMutableNotificationContent()
+                content.title = status == "done" ? "Task completed" : status == "failed" ? "Task needs attention" : "Approval needed"
+                content.body = task["title"] ?? "Ultharness task"
+                content.sound = .default
+                content.userInfo = ["taskId": id]
+                UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id + "-" + status, content: content, trigger: nil))
+            }
+            self.notificationsPrimed = true
+        }
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        let taskID = response.notification.request.content.userInfo["taskId"] as? String
+        Task { @MainActor in
+            self.window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            if let taskID, let data = try? JSONSerialization.data(withJSONObject: taskID, options: [.fragmentsAllowed]), let encoded = String(data: data, encoding: .utf8) {
+                _ = try? await self.webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ultharness-open-task', {detail: \(encoded)}))")
+            }
+        }
+        completionHandler()
     }
 
     private func environment() -> [String: String] {
@@ -261,6 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { window?.makeKeyAndOrderFront(nil); return true }
     func applicationWillTerminate(_ notification: Notification) {
+        notificationTimer?.invalidate()
         quitting = true
         for service in services where service.isRunning { service.terminate() }
         if ownsEngine, let engine, engine.isRunning {
