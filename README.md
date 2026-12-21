@@ -330,3 +330,19 @@ See [the adapter contract](docs/AGENT_ADAPTERS.md) for the event format, failure
 - **Review changes** shows a side-by-side checkpoint diff and the latest recorded verification for a delivery when available. Keeping changes records the reviewed file state. Rollback requires confirmation and makes a recovery checkpoint.
 - **Manage Keychain key** saves a Mac gateway key for the exact endpoint. Saved keys load on launch. Endpoints shared by multiple profiles use the same key.
 - **Ultharness → Check for Updates** checks GitHub for a newer installer for your Mac. The app verifies the asset digest and reveals the downloaded DMG in Finder for installation.
+
+## Isolated workspaces and comparison
+
+For an ordinary coding task, choose Edit mode and enable **Run in an isolated Git worktree**. Ultharness pins the repository's committed HEAD at submission, creates a detached worktree under its private app data directory after approval, and runs the agent there. Uncommitted and ignored files from the main workspace are excluded. Install project dependencies in that worktree if needed. The original repository must have a commit and must be connected at its root. Worktree isolation separates working files, while each CLI still controls its own permissions.
+
+Open the stopped task to review its patch, optionally run a named finite npm verification script, or apply the reviewed changes to the main workspace. Applying checks both file snapshots and requires the original HEAD, a matching patch, and no active main-workspace operations. A recovery checkpoint is saved before applying. Worktrees are retained so you can inspect or manually integrate them. After application, create another task for further edits.
+
+**Projects → Compare agents** prepares two separate edit tasks from the same committed base, with independent agent, model and approval choices. The comparison shows status, duration, reported tokens, patch summaries and recorded local verification, including whether verification matched the reviewed file state. You can apply one candidate to the main workspace.
+
+## Templates, backups, and daily limits
+
+Choose **Save as template** in the workflow creation form, or import a template from JSON. Templates retain step instructions, selected agents, budgets, and model preferences. Review imported settings and choose a project before creating a workflow. The Verifier step can run a named finite npm script in the connected project. AI steps keep their own approvals.
+
+**Projects → Workspace backup** exports a local JSON document with task history, reports, project settings and templates. Restore replaces the current workspace after confirmation, saves a recovery copy in the application data folder, pauses workflows and routines, and clears old approvals. Git repositories, isolated worktree files, checkpoint objects and stored Keychain keys are separate. Reconnect missing project paths and model credentials as needed. Keep backups private because task reports and instructions can contain sensitive data.
+
+**Token usage → Daily token allowance** applies one optional input-plus-output limit to the workspace. Each run is attributed to its local start date. The scheduler pauses new AI runs and reports remaining allowance, ranked projects and endpoints. Active runners stop when their reported usage reaches the daily limit. Delayed or missing reports can understate consumption and cause overshoot. Local verification and inspections remain available.
