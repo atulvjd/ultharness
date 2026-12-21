@@ -1,12 +1,14 @@
+import { workspaceBase, openWorkspace, verifyWorkspace, isolatedDiff, applyIsolated } from './worktrees.mjs';
+import { backupDocument, restoreDocument } from './workspace-backup.mjs';
 import { adapterSettings, resolveExecutable, adapterArgs, adapterEnvironment } from './adapters.mjs';
 import http from 'node:http';
 import { gatewayPresets, installedApps, integrationSettings, antigravityArgs } from './integrations.mjs';
 import { taskContext, listContext, contextInstructions } from './context.mjs';
 import { createCheckpoint, checkpointDiff, restoreCheckpoint } from './checkpoints.mjs';
-import { normalizeUsage, addUsage, usageTotals, tokenBudget, taskTokens } from './usage.mjs';
+import { normalizeUsage, addUsage, usageTotals, tokenBudget, taskTokens, dailyUsage } from './usage.mjs';
 import { createPreview } from './preview.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, mkdirSync, realpathSync, existsSync, statSync, readdirSync, statfsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, realpathSync, existsSync, statSync, readdirSync, statfsSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -52,6 +54,9 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (changed) Object.assign(state.routing, { models: [], checkedAt: null, status: 'unchecked', error: null });
   }
   state.workflows ??= [];
+  state.workflowTemplates ??= [];
+  state.comparisons ??= [];
+  state.dailyTokenBudget ??= null;
   state.integrations ??= [];
   if (!state.agents.some(a => a.id === 'agent_antigravity')) state.agents.push({ id:'agent_antigravity', name:'Antigravity', role:'Google coding agent', kind:'antigravity', description:'Uses the installed agy CLI and its own authenticated account. Native plan or accept-edits mode; no global permission override.', color:'blue', enabled:true });
   state.checkpoints ??= [];
@@ -108,8 +113,10 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (typeof value === 'object') return resolveExecutable(value.kind === 'custom' ? value.adapter.command : value.kind === 'antigravity' ? 'agy' : value.kind);
     return resolveExecutable(value === 'antigravity' ? 'agy' : value);
   }
+  const todayUsage = () => dailyUsage(state.tasks.filter(t=>!native(getAgent(t.agentId).kind)));
+  const dailyLimitReached = () => !!state.dailyTokenBudget && todayUsage().tokens >= state.dailyTokenBudget;
   function snapshot() {
-    return { ...state, integrationPresets:gatewayPresets, installedApps:installedApps.map(app => ({...app, installed:!!executable(app.command)})), integrations:state.integrations.map(p => ({...p,keyConfigured:!!keyFor(p)})), usageTotals: usageTotals(state.tasks.filter(t => !native(getAgent(t.agentId).kind))), projects: state.projects.map(project => ({ ...project, available: existsSync(project.path) && statSync(project.path).isDirectory() })),
+    return { ...state, dailyUsage:todayUsage(), integrationPresets:gatewayPresets, installedApps:installedApps.map(app => ({...app, installed:!!executable(app.command)})), integrations:state.integrations.map(p => ({...p,keyConfigured:!!keyFor(p)})), usageTotals: usageTotals(state.tasks.filter(t => !native(getAgent(t.agentId).kind))), projects: state.projects.map(project => ({ ...project, available: existsSync(project.path) && statSync(project.path).isDirectory() })),
       workflows: state.workflows.map(workflow => {
         const steps = workflow.taskIds.map(getTask);
         const status = steps.every(t => t.status === 'done') ? 'done' : steps.some(t => ['failed', 'cancelled'].includes(t.status)) ? 'blocked' : steps.some(t => t.status === 'running') ? 'running' : !workflow.enabled ? 'paused' : workflow.error ? 'blocked' : steps.some(t => t.status === 'approval') ? 'approval' : 'ready';
@@ -118,7 +125,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       tasks: state.tasks.map(task => ({ ...task, stopping: active.has(task.id) && terminal(task.status), waitReason: waitReason(task) })), routing: routingSnapshot(), agents: state.agents.map(agent => ({ ...agent,
       available: native(agent.kind) || !!executable(agent),
       activeTaskId: [...active.keys()].find(taskId => getTask(taskId).agentId === agent.id) || null
-    })), server: { root: path.resolve(root), startedAt, version: '0.18.0', desktop: !!desktopToken, host: os.hostname(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } };
+    })), server: { root: path.resolve(root), startedAt, version: '0.19.0', desktop: !!desktopToken, host: os.hostname(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } };
   }
   function log(task, text, channel = 'info') {
     if (terminal(task.status)) return;
@@ -143,6 +150,8 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (selectedContext.contextMode === 'selected' && native(agent.kind)) throw fail('Focused context requires a coding agent');
     if (ask && !['codex', 'claude', 'antigravity', 'custom'].includes(agent.kind)) throw fail('Choose a coding agent for Ask mode');
     if (agent.kind === 'verification' && !internal) throw fail('Verifier is managed by client deliveries');
+    const isolated = body.isolated === true || body.isolated === 'on';
+    if (isolated && (internal || ask || body.mode !== 'edit' || native(agent.kind))) throw fail('Isolated workspaces are available for standalone coding edit tasks.');
     const routing = internal && body.approvedRoute ? (native(agent.kind) ? { provider: 'direct' } : structuredClone(body.approvedRoute)) : taskRouting(body, agent);
     if (!agent.enabled) throw fail('This agent is paused');
     if (body.handoffId) {
@@ -159,7 +168,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       priority: ['low', 'normal', 'high'].includes(body.priority) ? body.priority : 'normal',
       intent: ask ? 'ask' : 'task', mode: !ask && body.mode === 'edit' ? 'edit' : 'review', status: 'queued', createdAt: stamp(), updatedAt: stamp(),
       requireTools: !ask && !native(agent.kind) && body.requireTools === true,
-      routing, handoffId: body.handoffId || null, omitProjectMemory: body.omitProjectMemory === true, adapterSnapshot: agent.kind === 'custom' ? structuredClone(agent.adapter) : null, tokenBudget: tokenBudget(body.tokenBudget),
+      routing, isolated, handoffId: body.handoffId || null, omitProjectMemory: body.omitProjectMemory === true, adapterSnapshot: agent.kind === 'custom' ? structuredClone(agent.adapter) : null, tokenBudget: tokenBudget(body.tokenBudget),
       parentId: body.parentId || null, dependsOnId: body.dependsOnId || null, routineId: body.routineId || null,
       logs: [], comments: [], runs: 0, approval: null, error: null };
   }
@@ -181,7 +190,10 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     // Validate every step before inserting anything, so invalid recipes leave no partial tasks.
     const tasks = body.steps.map(step => {
       if (!step || typeof step !== 'object') throw fail('Invalid workflow step');
-      return prepareTask({ ...step, projectId: body.projectId, runNow: false, parentId: null, dependsOnId: null, routineId: null });
+      const verification = step.agentId === 'agent_verify';
+      const task = prepareTask({ ...step, projectId:body.projectId,runNow:false,parentId:null,dependsOnId:null,routineId:null,isolated:false },verification);
+      if (verification) task.checks = [{kind:'npm',script:verificationScript(step.script)}];
+      return task;
     });
     const workflow = { id: id('workflow'), title, projectId: body.projectId, createdAt: stamp(), enabled: body.startNow !== false, taskIds: tasks.map(t => t.id), error: null };
     for (const [index, task] of tasks.entries()) {
@@ -193,6 +205,52 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     event(`Workflow created: ${title}`); change(); pump();
     return workflow;
   }
+  function createComparison(body) {
+    if (!Array.isArray(body.candidates) || body.candidates.length !== 2 || body.candidates[0].agentId === body.candidates[1].agentId) throw fail('Choose two different coding agents.');
+    const project = getProject(body.projectId);
+    const base = workspaceBase(project.path);
+    const title = clean(body.title,160);
+    const description = clean(body.description,12000);
+    const candidates = body.candidates.map(candidate => prepareTask({
+      title,description,projectId:project.id,agentId:candidate.agentId,route:candidate.route,
+      model:candidate.model,tokenBudget:body.tokenBudget,mode:'edit',isolated:true,runNow:true
+    }));
+    const comparison = {id:id('comparison'),title,projectId:project.id,base:base.head,taskIds:candidates.map(t=>t.id),createdAt:stamp()};
+    for (const task of candidates) { task.workspaceBase = structuredClone(base); task.comparisonId = comparison.id; }
+    // Submit only after every candidate has been validated. Both require approval.
+    for (const task of candidates) {
+      insertTask(task);
+      submitTask(task);
+    }
+    state.comparisons.unshift(comparison); change(); return comparison;
+  }
+  function verificationScript(value) {
+    const script = clean(value,100);
+    if (!/^(build|test|check|lint|typecheck|verify)([:.-][a-zA-Z0-9_.:-]+)?$/.test(script)) throw fail('Choose a finite npm verification script.');
+    return script;
+  }
+  function templateSettings(body) {
+    const title = clean(body.title,160);
+    if (!title || !Array.isArray(body.steps) || body.steps.length < 2 || body.steps.length > 8) throw fail('Name a workflow with 2–8 steps.');
+    const steps = body.steps.map(step => {
+      const name = clean(step.title,160);
+      if (!name) throw fail('Name every workflow step.');
+      const a = state.agents.find(agent=>agent.id === step.agentId);
+      return { title:name,description:clean(step.description,12000),agentId:clean(step.agentId,80),agentName:clean(step.agentName || a?.name,80),
+        mode:step.mode === 'edit' ? 'edit' : 'review',requireTools:step.requireTools === true,
+        lane:step.lane === 'operations' ? 'operations' : 'coding',tokenBudget:tokenBudget(step.tokenBudget),script:clean(step.script,100) };
+    });
+    return {title,goal:clean(body.goal,4000),route:clean(body.route,100),model:modelId(body.model),steps};
+  }
+  function reviewableWorktree(task) {
+    if (!task.isolated || !task.worktree || !terminal(task.status) || active.has(task.id) ||
+      state.tasks.some(t=>t.verificationFor === task.id && (!terminal(t.status) || active.has(t.id)))) throw fail('Wait for the isolated task and its verification to stop.',409);
+    return getProject(task.projectId);
+  }
+  function ensureMainIdle(project) {
+    if (state.tasks.some(t=>sameProjectFolder(project,t.projectId) && !t.isolated && !t.verificationFor && (active.has(t.id) || ['ready','approval'].includes(t.status))) ||
+      state.deliveries.some(d=>sameProjectFolder(project,d.projectId) && ['planning','building','checking','reviewing','awaiting_acceptance'].includes(d.status))) throw fail('Finish or stop main workspace tasks before applying isolated changes.',409);
+  }
   function advanceWorkflows() {
     for (const workflow of state.workflows) {
       if (!workflow.enabled || workflow.error) continue;
@@ -202,6 +260,12 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       catch (err) { workflow.error = err.message; event(`Workflow “${workflow.title}” needs attention: ${err.message}`, next.id, 'warning'); change(); }
     }
   }
+  function sameRunnerWorkspace(a,b) {
+    const left = a.verificationFor || (a.isolated ? a.id : null);
+    const right = b.verificationFor || (b.isolated ? b.id : null);
+    if (left || right) return !!left && left === right;
+    return sameProjectFolder(getProject(a.projectId),b.projectId);
+  }
   function waitReason(task) {
     if (active.has(task.id) && terminal(task.status)) return 'Waiting for the previous runner to stop';
     if (task.status === 'approval') return 'Review and approve this AI run';
@@ -209,10 +273,11 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (task.dependsOnId && getTask(task.dependsOnId).status !== 'done') return `Waiting for UH-${String(getTask(task.dependsOnId).number).padStart(3, '0')} to finish successfully`;
     if (!getAgent(task.agentId).enabled) return 'Agent is paused';
     if (task.workflowId && !state.workflows.find(w => w.id === task.workflowId)?.enabled) return 'Workflow is paused';
-    if (state.deliveries.some(d => ['planning', 'building', 'checking', 'reviewing', 'awaiting_acceptance'].includes(d.status) && d.projectId === task.projectId && d.id !== task.deliveryId) && projectExclusive(getAgent(task.agentId).kind)) return 'A client delivery has reserved this project';
+    if (!task.isolated && !task.verificationFor && state.deliveries.some(d => ['planning', 'building', 'checking', 'reviewing', 'awaiting_acceptance'].includes(d.status) && d.projectId === task.projectId && d.id !== task.deliveryId) && projectExclusive(getAgent(task.agentId).kind)) return 'A client delivery has reserved this project';
     if (task.status === 'queued') return 'Submit this task to start';
+    if (!native(getAgent(task.agentId).kind) && dailyLimitReached()) return 'Daily reported token allowance reached. Waiting for the next day or a higher limit.';
     if ([...active.keys()].some(taskId => getTask(taskId).agentId === task.agentId)) return 'Agent is finishing another task';
-    if (projectExclusive(getAgent(task.agentId).kind) && [...active.keys()].some(taskId => { const other = getTask(taskId); return other.projectId === task.projectId && projectExclusive(getAgent(other.agentId).kind); })) return 'Another AI task is using this project';
+    if (projectExclusive(getAgent(task.agentId).kind) && [...active.keys()].some(taskId => { const other = getTask(taskId); return sameRunnerWorkspace(other, task) && projectExclusive(getAgent(other.agentId).kind); })) return 'Another AI task is using this project';
     return active.size >= 2 ? 'Both runner slots are in use' : 'Waiting for the next runner slot';
   }
   function taskRouting(body, agent) {
@@ -329,6 +394,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     return result;
   }
   function handoffBrief(task) {
+    if (task.isolated && !task.appliedAt) throw fail('Apply or manually integrate the isolated changes before handing off to the main workspace.',409);
     if (!terminal(task.status) || active.has(task.id)) throw fail('Wait for the current run to stop before handing it off.',409);
     const report = parentReport(task.id);
     const checkpoint = state.checkpoints.find(c=>c.id === (task.checkpointId || state.deliveries.find(d=>d.id === task.deliveryId)?.checkpointId));
@@ -357,15 +423,25 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     const a = getAgent(task.agentId);
     if (native(a.kind)) return { local: true };
     const remaining = task.tokenBudget ? Math.max(0, task.tokenBudget - taskTokens(task)) : null;
-    return { prompt: buildPrompt(task, a, remaining), agent: a.name, projectPath: getProject(task.projectId).path, routing: task.routeSnapshot || (task.routing?.provider !== 'direct' ? { ...task.routing, baseUrl: task.routing.baseUrl || state.routing.baseUrl } : task.routing) };
+    return { prompt: buildPrompt(task, a, remaining), agent: a.name, isolated:task.isolated, base:task.workspaceBase?.head, projectPath: task.worktree?.path || getProject(task.projectId).path, routing: task.routeSnapshot || (task.routing?.provider !== 'direct' ? { ...task.routing, baseUrl: task.routing.baseUrl || state.routing.baseUrl } : task.routing) };
   }
   function launch(task) {
     const agent = getAgent(task.agentId);
-    const project = getProject(task.projectId);
+    const original = getProject(task.projectId);
+    let project = original;
+    try {
+      if (task.verificationFor) {
+        const source = getTask(task.verificationFor);
+        project = {...original,path:verifyWorkspace(original.path,dataDir,source)};
+        task.verificationTree = isolatedDiff(original.path,dataDir,source).tree;
+      } else if (task.isolated) {
+        project = {...original,path:openWorkspace(original.path,dataDir,task)};
+      }
+    } catch (error) { task.status = 'running'; complete(task,'',error.message); return; }
     if (!existsSync(project.path)) { task.status = 'running'; complete(task, '', 'Project directory is unavailable'); return; }
     task.status = 'running'; task.startedAt = stamp(); task.updatedAt = stamp(); task.runs++;
     task.toolActivityCount = 0; task.runArchived = false;
-    if (task.mode === 'edit' && !native(agent.kind)) {
+    if (!task.isolated && task.mode === 'edit' && !native(agent.kind)) {
       const owner = task.deliveryId ? state.deliveries.find(d => d.id === task.deliveryId) : task;
       delete task.checkpointError;
       if (!task.deliveryId) delete task.checkpointId;
@@ -411,7 +487,9 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     const mission = state.deliveries.find(d => d.id === task.deliveryId);
     const missionSpent = () => state.tasks.filter(t => t.deliveryId === mission?.id && mission).reduce((n,t)=>n+taskTokens(t),0);
     const remainingBudget = mission?.tokenBudget ? Math.max(0, mission.tokenBudget - missionSpent()) : task.tokenBudget ? Math.max(0, task.tokenBudget - taskTokens(task)) : null;
-    const prompt = buildPrompt(task, agent, remainingBudget);
+    const dailyRemaining = state.dailyTokenBudget ? Math.max(0,state.dailyTokenBudget - todayUsage().tokens) : null;
+    const allowance = dailyRemaining === null ? remainingBudget : remainingBudget === null ? dailyRemaining : Math.min(remainingBudget,dailyRemaining);
+    const prompt = buildPrompt(task, agent, allowance);
     log(task, `Starting ${agent.kind} in ${task.mode === 'edit' ? 'workspace edit' : 'review'} mode.`, 'info');
     if (['omniroute', 'openrouter', 'compatible'].includes(task.routeSnapshot?.provider)) log(task, `Model route: ${task.routeSnapshot.provider} · ${task.routeSnapshot.model} · ${task.routeSnapshot.baseUrl}`);
     let runEnv;
@@ -429,8 +507,14 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     let providerError = null;
     let timedOut = false;
     let budgetExceeded = false;
+    let dailyExceeded = false;
     const timeout = setTimeout(() => { timedOut = true; log(task, 'Run exceeded the 15-minute limit.', 'error'); stopProcess(child); }, 15 * 60 * 1000);
     const enforceTokenBudget = () => {
+      if (!dailyExceeded && dailyLimitReached()) {
+        dailyExceeded = true;
+        log(task,'Daily reported token allowance reached. Stopping this runner.','warning');
+        stopProcess(child);
+      }
       if (!budgetExceeded && ((task.tokenBudget && taskTokens(task) >= task.tokenBudget) || (mission?.tokenBudget && missionSpent() >= mission.tokenBudget))) {
         budgetExceeded = true;
         log(task, 'Reported task token budget reached. Stopping runner; usage can exceed the budget before the CLI reports it.', 'warning');
@@ -501,7 +585,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       if (closing) return;
       if (terminal(task.status)) { active.delete(task.id); change(); pump(); return; }
       if (buffer) emitLine(buffer);
-      const error = budgetExceeded ? 'Reported task token budget reached. Review partial output and raise the budget before retrying.' : timedOut ? 'Run exceeded the 15-minute limit' : providerError || (code === 0 && !exhausted ? (hasReport && result.trim() ? null : 'The runner exited without an assistant report. Review the logs and retry.') : (exhausted ? 'Output limit exceeded' : errorText || `Process exited ${code ?? signal}`));
+      const error = dailyExceeded ? 'Daily reported token allowance reached. Review partial work before retrying.' : budgetExceeded ? 'Reported task token budget reached. Review partial output and raise the budget before retrying.' : timedOut ? 'Run exceeded the 15-minute limit' : providerError || (code === 0 && !exhausted ? (hasReport && result.trim() ? null : 'The runner exited without an assistant report. Review the logs and retry.') : (exhausted ? 'Output limit exceeded' : errorText || `Process exited ${code ?? signal}`));
       const evidenceError = !error && task.requireTools && task.toolActivityCount === 0 ? 'The agent returned a report without recorded tool activity. This task requires tool use. Review the report or retry with a model that can use tools.' : null;
       complete(task, result || task.logs.map(l => l.text).join('\n'), error || evidenceError);
     });
@@ -523,15 +607,19 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       if (task.status !== 'ready') continue;
       const agent = getAgent(task.agentId);
       if (task.workflowId && !state.workflows.find(w => w.id === task.workflowId)?.enabled) continue;
-      if (projectExclusive(agent.kind) && state.deliveries.some(d => ['planning', 'building', 'checking', 'reviewing', 'awaiting_acceptance'].includes(d.status) && d.projectId === task.projectId && d.id !== task.deliveryId)) continue;
+      if (!task.isolated && !task.verificationFor && projectExclusive(agent.kind) && state.deliveries.some(d => ['planning', 'building', 'checking', 'reviewing', 'awaiting_acceptance'].includes(d.status) && d.projectId === task.projectId && d.id !== task.deliveryId)) continue;
+      if (!native(agent.kind) && dailyLimitReached()) continue;
       if (!agent.enabled || [...active.keys()].some(taskId => getTask(taskId).agentId === agent.id)) continue;
       if (task.dependsOnId && getTask(task.dependsOnId).status !== 'done') continue;
       // Coding agents that may write share a project lock to prevent conflicting edits.
-      if (projectExclusive(agent.kind) && [...active.keys()].some(taskId => { const other = getTask(taskId); return other.projectId === task.projectId && projectExclusive(getAgent(other.agentId).kind); })) continue;
+      if (projectExclusive(agent.kind) && [...active.keys()].some(taskId => { const other = getTask(taskId); return sameRunnerWorkspace(other, task) && projectExclusive(getAgent(other.agentId).kind); })) continue;
       launch(task);
     }
   }
   function submitTask(task, cycleApproval = null) {
+    if (task.isolated && state.tasks.some(check=>check.verificationFor === task.id && (!terminal(check.status) || active.has(check.id)))) throw fail('Wait for verification to finish before retrying this candidate.',409);
+    if (task.appliedAt) throw fail('These isolated changes were already applied. Create a new task to continue.',409);
+    if (task.workspaceUnavailable) throw fail('The original worktree is not included in this backup. Create a new task to continue.',409);
     if (active.has(task.id)) throw fail('The previous run is still stopping. Wait before submitting this task again.', 409);
     if (!['queued', 'failed', 'cancelled', 'done'].includes(task.status)) throw fail('This task has already been submitted', 409);
     const agent = getAgent(task.agentId);
@@ -542,12 +630,15 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       throw fail('Complete the dependency before running this task', 409);
     }
     if (!cycleApproval && !native(agent.kind) && task.routing?.provider !== 'direct' && !task.routing?.integrationId && task.routing?.provider !== state.routing.provider) throw fail('This task’s selected gateway changed. Configure its provider on Model routing before submitting.');
-    taskContext(getProject(task.projectId).path, task.contextMode, task.contextPaths);
+    const sourceRoot = getProject(task.projectId).path;
+    if (task.isolated && !task.workspaceBase) task.workspaceBase = workspaceBase(sourceRoot);
+    if (task.isolated && task.worktree) verifyWorkspace(sourceRoot,dataDir,task);
+    taskContext(task.worktree?.path || sourceRoot, task.contextMode, task.contextPaths);
     delete task.interruptedAt;
     task.error = null; task.completedAt = null; task.updatedAt = stamp();
     task.submittedAt = stamp();
     if (task.startedAt && !task.runArchived) {
-      (task.runHistory ??= []).push({ at: task.startedAt, usage: task.usage || null, costUsd: task.costUsd ?? null });
+      (task.runHistory ??= []).push({ at: task.startedAt, usage: task.usage || null, costUsd: task.costUsd ?? null, route:task.routeSnapshot });
       task.runArchived = true;
     }
     delete task.startedAt; delete task.usage; delete task.costUsd;
@@ -607,10 +698,10 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
   const timer = setInterval(tick, tickMs); timer.unref();
   const heartbeat = setInterval(() => { for (const res of clients) res.write(': heartbeat\n\n'); }, 20000); heartbeat.unref();
 
-  async function readBody(req) {
+  async function readBody(req, limit = 50000) {
     if (!req.headers['content-type']?.startsWith('application/json')) throw fail('Use application/json', 415);
     let body = '';
-    for await (const chunk of req) { body += chunk; if (body.length > 50000) throw fail('Request too large', 413); }
+    for await (const chunk of req) { body += chunk; if (body.length > limit) throw fail('Request too large', 413); }
     try { return JSON.parse(body || '{}'); } catch { throw fail('Invalid JSON'); }
   }
   const server = http.createServer(async (req, res) => {
@@ -634,6 +725,16 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         const task = getTask(taskId);
         return json(action === 'handoff' ? handoffBrief(task) : promptPreview(task));
       }
+      if (req.method === 'GET' && route === '/api/workspace/backup') {
+        const payload = JSON.stringify(backupDocument(state,redact),null,2);
+        res.writeHead(200,{'Content-Type':'application/json','Content-Disposition':'attachment; filename="ultharness-workspace.json"','Cache-Control':'no-store'});
+        return res.end(payload);
+      }
+      if (req.method === 'GET' && /^\/api\/tasks\/[^/]+\/worktree$/.test(route)) {
+        const task = getTask(route.split('/')[3]);
+        const project = reviewableWorktree(task);
+        return json(isolatedDiff(project.path,dataDir,task));
+      }
       if (req.method === 'GET' && route === '/api/state') return json(snapshot());
       if (req.method === 'GET' && route === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -656,8 +757,41 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Disposition': `attachment; filename="${item.name.replace(/[^a-zA-Z0-9_. -]/g, '_')}"`, 'Cache-Control': 'no-store' }); return res.end(item.content);
       }
       if (req.method === 'POST' && route.startsWith('/api/')) {
-        const body = await readBody(req);
+        const body = await readBody(req, route === '/api/workspace/restore' ? 50*1024*1024 : 50000);
         const parts = route.split('/').filter(Boolean);
+        if (route === '/api/settings/daily-budget') {
+          state.dailyTokenBudget = tokenBudget(body.tokenBudget); change(); pump(); return json({tokenBudget:state.dailyTokenBudget,usage:todayUsage()});
+        }
+        if (route === '/api/comparisons') return json(createComparison(body),201);
+        if (route === '/api/workflow-templates') {
+          const settings = templateSettings(body);
+          const template = {...settings,id:id('template'),createdAt:stamp()};
+          state.workflowTemplates.unshift(template); change(); return json(template,201);
+        }
+        if (route === '/api/workspace/restore') {
+          if (body.confirm !== 'RESTORE') throw fail('Confirm replacement of the workspace.');
+          if (active.size || state.deliveries.some(d=>['planning','building','checking','reviewing'].includes(d.status))) throw fail('Stop active work before restoring.',409);
+          const replacement = restoreDocument(body.document);
+          replacement.dailyTokenBudget = tokenBudget(replacement.dailyTokenBudget);
+          replacement.routing.baseUrl = normalizeBaseUrl(replacement.routing.baseUrl);
+          if (routeLock) Object.assign(replacement.routing,{provider:routeLock.provider,baseUrl:routeLock.baseUrl,defaultModel:routeLock.model});
+          const backupPath = path.join(dataDir,'before-restore-'+randomUUID()+'.json');
+          writeFileSync(backupPath,JSON.stringify(backupDocument(state,redact)),{mode:0o600,flag:'wx'});
+          // Preserve the state identity captured by the delivery manager.
+          const previous = structuredClone(state);
+          try {
+            for (const key of Object.keys(state)) delete state[key];
+            Object.assign(state,replacement);
+            persist();
+          } catch (error) {
+            for (const key of Object.keys(state)) delete state[key];
+            Object.assign(state,previous);
+            throw error;
+          }
+          const retainedEndpoints = new Set([state.routing.baseUrl,...state.integrations.map(p=>p.baseUrl)]);
+          for (const endpoint of routingKeys.keys()) if (!retainedEndpoints.has(endpoint)) routingKeys.delete(endpoint);
+          change(); return json({ok:true,backupPath});
+        }
         if (parts[1] === 'adapters' && parts[2] && parts[3] === 'update') {
           if (routeLock) throw fail('Custom agents are disabled in OmniRoute-only mode',409);
           const agent = getAgent(parts[2]); if (agent.kind !== 'custom') throw fail('Only custom agents can be configured here.');
@@ -813,6 +947,24 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         if (parts[1] === 'tasks' && parts[2]) {
           const task = getTask(parts[2]); const action = parts[3];
           if (task.deliveryId && ['run', 'approve', 'reject', 'requirements'].includes(action)) throw fail('This task is managed by its client delivery. Use delivery controls.', 409);
+          if (action === 'worktree-apply') {
+            const project = reviewableWorktree(task);
+            if (task.appliedAt) throw fail('The isolated changes have already been applied.',409);
+            ensureMainIdle(project);
+            if (task.comparisonId && state.tasks.some(t=>t.comparisonId === task.comparisonId && t.appliedAt)) throw fail('A candidate from this comparison was already applied.',409);
+            task.appliedTree = applyIsolated(project.path,dataDir,task,body,()=>{
+              const checkpoint = {...createCheckpoint(project.path,'Before applying '+task.title),projectId:project.id};
+              state.checkpoints.unshift(checkpoint); change();
+            });
+            task.appliedAt = stamp(); event('Applied isolated changes: '+task.title,task.id,'success'); change(); return json(task);
+          }
+          if (action === 'worktree-verify') {
+            const project = reviewableWorktree(task);
+            const script = verificationScript(body.script);
+            const check = prepareTask({title:'Verify '+task.title,agentId:'agent_verify',projectId:project.id},true);
+            check.verificationFor = task.id; check.checks = [{kind:'npm',script}]; check.status = 'ready';
+            insertTask(check); change(); pump(); return json(check,201);
+          }
           if (action === 'run') return json(requestRun(task));
           if (action === 'budget') {
             if (active.has(task.id) || !['queued', 'done', 'failed', 'cancelled'].includes(task.status)) throw fail('Change the budget before submitting this task', 409);
@@ -871,7 +1023,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           if (moved && [...active.keys()].some(taskId => getTask(taskId).projectId === project.id)) throw fail('Wait for this project’s active tasks to finish before changing its folder', 409);
           Object.assign(project, { name, path: folder, description: clean(body.description ?? project.description, 500), memory: clean(body.memory ?? project.memory, 4000), defaults: projectDefaults(body, project.defaults) });
           if (moved) for (const task of state.tasks.filter(t => t.projectId === project.id && ['approval', 'ready'].includes(t.status))) {
-            task.status = 'queued'; task.approval = null; task.routeSnapshot = null; task.updatedAt = stamp();
+            task.status = 'queued'; task.approval = null; task.routeSnapshot = null; if (!task.worktree) delete task.workspaceBase; task.updatedAt = stamp();
             event('Project folder changed. Submit this task again to review its new location.', task.id, 'warning');
           }
           event(`Project updated: ${name}`); change(); return json(project);

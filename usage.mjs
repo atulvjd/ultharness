@@ -35,3 +35,31 @@ export function taskTokens(task) {
   const usage = usageTotals([task]);
   return usage.input_tokens + usage.output_tokens;
 }
+
+// Attribute an attempt to its local start date, including delayed CLI reports.
+export function localDay(value = Date.now()) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  return [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
+}
+export function dailyUsage(tasks, day = localDay()) {
+  let tokens = 0, runs = 0, reported = 0;
+  const projects = new Map(), connections = new Map();
+  for (const task of tasks) {
+    const attempts = [...(task.runHistory || []), ...(task.runs && !task.runArchived ? [{at:task.startedAt, usage:task.usage, route:task.routeSnapshot}] : [])];
+    for (const attempt of attempts) {
+      if (localDay(attempt.at) !== day) continue;
+      runs++;
+      if (!attempt.usage) continue;
+      reported++;
+      const used = count(attempt.usage.input_tokens) + count(attempt.usage.output_tokens);
+      tokens += used;
+      const route = attempt.route || task.routeSnapshot || task.routing;
+      const connection = route?.baseUrl || route?.provider || 'direct';
+      projects.set(task.projectId,(projects.get(task.projectId)||0)+used);
+      connections.set(connection,(connections.get(connection)||0)+used);
+    }
+  }
+  const rank = map => [...map].map(([id,tokens])=>({id,tokens})).sort((a,b)=>b.tokens-a.tokens);
+  return { day,tokens,runs,reported,projects:rank(projects),connections:rank(connections) };
+}
