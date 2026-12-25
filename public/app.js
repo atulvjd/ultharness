@@ -3,6 +3,27 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const glyphs = {
+  expand:'M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5',
+  shrink:'M9 4v5H4 M20 9h-5V4 M15 20v-5h5 M4 15h5v5',
+  usage:'M4 19V9 M10 19V4 M16 19v-7 M22 19V7',
+  boxes:'M12 3l9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5',
+  connections:'M6 14l-3 3 4 4 3-3 M14 6l3-3 4 4-3 3 M8 16l8-8 M3 3l3 3 M18 18l3 3',
+  workflow:'M3 3h7v7H3z M14 14h7v7h-7z M10 6.5h5a3 3 0 0 1 3 3V14 M6 14v4h4',
+  history:'M3 12a9 9 0 1 0 2-5.7L3 9 M3 4v5h5 M12 7v5l3 2',
+  collapse:'M7 9l5-5 5 5 M7 15l5 5 5-5',
+  downCaret:'M6 9l6 6 6-6',
+  problem:'M12 8v5 M12 16h.01 M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
+  newFile:'M14 2H5v20h14V7z M14 2v5h5 M9 14h6 M12 11v6',
+  save:'M5 3h12l4 4v14H3V3z M7 3v6h9V3 M7 21v-8h10v8',
+  wrap:'M3 6h18M3 12h14a3 3 0 0 1 0 6h-6m3-3-3 3 3 3 M3 18h3',
+  sidebar:'M3 4h18v16H3z M9 4v16', split:'M3 4h18v16H3z M12 4v16',
+  command:'M9 9H6a3 3 0 1 1 3-3v12a3 3 0 1 1-3-3h12a3 3 0 1 1-3 3V6a3 3 0 1 1 3 3H9z',
+  bug:'M7 9h10v6a5 5 0 0 1-10 0z M9 9V7a3 3 0 1 1 6 0v2 M9 5L7 3 M15 5l2-2 M4 7l3 3 M20 7l-3 3 M3 13h4 M17 13h4 M4 20l4-3 M20 20l-4-3 M12 14v6',
+  git:'M6 8v8 M6 16c0-6 12-1 12-8 M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M9 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  list:'M4 6h1 M4 12h1 M4 18h1 M9 6h11 M9 12h11 M9 18h11',
+  newFolder:'M3 5h7l2 2h9v13H3z M12 10v7 M8.5 13.5h7',
+  diff:'M4 3h16v18H4z M8 8h8 M12 5v6 M8 16h8', clear:'M3 6h18 M3 12h13 M3 18h8',
+  stop:'M5 5h14v14H5z',trash:'M3 6h18 M6 6l1 15h10l1-15 M9 6V3h6v3 M10 10v7 M14 10v7',
   menu: 'M4 6h16 M4 12h16 M4 18h16',
   spark: 'M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z',
   branch: 'M6 3v12a4 4 0 0 0 4 4h4 M6 9h8a4 4 0 0 0 4-4 M9 3a3 3 0 1 1-6 0 M21 3a3 3 0 1 1-6 0 M21 19a3 3 0 1 1-6 0',
@@ -44,7 +65,7 @@ let missionDraft = '';
 let composerIntent = 'ask';
 const compactNavigation = window.matchMedia('(max-width: 860px)');
 compactNavigation.addEventListener('change', () => { mobileMenuOpen = false; if (state) render(); });
-const nav = [['overview', 'grid', 'Overview'], ['live', 'activity', 'Live workspace'], ['deliveries', 'shield', 'Client deliveries'], ['tasks', 'tasks', 'Tasks'], ['workflows', 'link', 'Workflows'], ['team', 'team', 'Team'], ['routines', 'routine', 'Routines'], ['artifacts', 'file', 'Artifacts'], ['activity', 'activity', 'Activity'], ['usage', 'activity', 'Token usage'], ['projects', 'folder', 'Projects'], ['connections', 'link', 'Connections'], ['routing', 'code', 'Model routing'], ['integrations', 'link', 'Apps & gateways']];
+const nav = [['overview', 'grid', 'Overview'], ['live', 'activity', 'Live workspace'], ['deliveries', 'shield', 'Client deliveries'], ['tasks', 'tasks', 'Tasks'], ['workflows', 'workflow', 'Workflows'], ['team', 'team', 'Team'], ['routines', 'routine', 'Routines'], ['artifacts', 'file', 'Artifacts'], ['activity', 'history', 'Activity'], ['usage', 'usage', 'Token usage'], ['projects', 'folder', 'Projects'], ['connections', 'connections', 'Connections'], ['routing', 'code', 'Model routing'], ['integrations', 'boxes', 'Apps & gateways']];
 if (!nav.some(([key]) => key === view)) view = 'overview';
 const agent = id => state.agents.find(a => a.id === id);
 const project = id => state.projects.find(p => p.id === id);
@@ -53,6 +74,16 @@ const isNative = a => ['workspace', 'health', 'verification'].includes(a.kind);
 const finished = t => ['done', 'failed', 'cancelled'].includes(t.status);
 const date = value => value ? new Date(value).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 const gateway = gatewayUI({getState:()=>state,e,icon,openDialog,closeDialog,api,toast,refresh,render,taskForm,navigate,date});
+let editor, editingProject;
+async function openEditor(id) {
+  const p = project(id);
+  if (!p?.available) return toast('Reconnect the project folder first.', true);
+  const { createEditor } = await import('./editor.js');
+  editor ??= createEditor({ e,icon,toast,taskForm,openDialog,closeDialog,getState:()=>state });
+  editingProject = id;
+  render();
+  window.scrollTo(0,0);
+}
 function ago(value) {
   const n = Math.max(0, (Date.now() - Date.parse(value)) / 1000);
   return n < 60 ? 'just now' : n < 3600 ? `${Math.floor(n / 60)}m ago` : n < 86400 ? `${Math.floor(n / 3600)}h ago` : `${Math.floor(n / 86400)}d ago`;
@@ -81,8 +112,10 @@ function navigate(next) { mobileMenuOpen = false; view = next; query = ''; locat
 
 function render() {
   window.ultharnessTaskStatuses = state?.tasks?.map(t=>({id:t.id,title:t.title,status:t.status})) || [];
+  const editorFocus = editingProject && document.activeElement?.closest('#project-editor') ? document.activeElement : null;
   const filter = document.activeElement?.id === 'gw-search' ? document.activeElement : null;
   const mapScroll = $('.gw-map')?.scrollLeft;
+  if (view !== 'projects') editingProject = null;
   const liveLog = $('.mission-log');
   const logPosition = liveLog ? { top: liveLog.scrollTop, follow: liveLog.scrollHeight - liveLog.scrollTop - liveLog.clientHeight < 60 } : null;
   const expandedDetails = $$('main details[data-preserve-key][open]').map(el => el.dataset.preserveKey);
@@ -98,6 +131,14 @@ function render() {
   ${sidebar()}
   <div class="shell"><header class="topbar"><div class="topbar-start"><button class="icon-button mobile-menu-toggle" data-action="toggle-menu" aria-label="${mobileMenuOpen ? 'Close navigation' : 'Open navigation'}" aria-expanded="${mobileMenuOpen}" aria-controls="workspace-navigation">${icon(mobileMenuOpen ? 'close' : 'menu')}</button><div class="breadcrumbs">Workspace ${icon('chevron')} <span>${current[2]}</span></div></div><div class="topbar-right"><button class="workspace-search" data-action="open-search" aria-label="Search workspace">${icon('search')}<span>Search workspace</span><kbd>⌘ K</kbd></button><span class="connection ${connected ? '' : 'offline'}"><span class="dot"></span>${connected ? 'Local server online' : 'Reconnecting…'}</span><button class="icon-button notification ${approvals.length ? 'has-notification' : ''}" data-action="approvals" aria-label="View approvals">${icon('bell')}${approvals.length ? `<b>${approvals.length}</b>` : ''}</button><span class="top-avatar" title="Workspace owner">Y</span></div></header>
   <main id="main-content" tabindex="-1"><div class="page-content" data-view="${e(view)}">${view === 'overview' ? overview(approvals, running) : view === 'live' ? livePage() : view === 'deliveries' ? deliveriesPage() : view === 'connections' ? connectionsPage() : view === 'tasks' ? tasksPage() : view === 'workflows' ? workflowsPage() : view === 'team' ? teamPage() : view === 'routines' ? routinesPage() : view === 'artifacts' ? artifactsPage() : view === 'activity' ? activityPage() : view === 'integrations' ? integrationsPage() : view === 'routing' ? routingPage() : view === 'usage' ? usagePage() : projectsPage()}</div><footer><span><span class="tiny-brand">uh</span> A little focus. A lot of possibility.</span><span><span class="dot"></span>LOCAL WORKSPACE <span class="mono">v${e(state.server.version)}</span></span></footer></main></div>`;
+  if (editingProject) {
+    const host=$('#project-editor');
+    editor.mount(host,project(editingProject));
+    // Move the original controls, preserving notifications and compact navigation.
+    for (const selector of ['.mobile-menu-toggle','.notification','.connection'])
+      host.querySelector('[data-slot="'+selector.slice(1)+'"]').replaceChildren($('.topbar '+selector));
+  }
+  if (editorFocus?.isConnected) editorFocus.focus({preventScroll:true});
   if (filter && $('#gw-search')) {
     $('#gw-search').focus({preventScroll:true});
     $('#gw-search').setSelectionRange(filter.selectionStart,filter.selectionEnd);
@@ -274,8 +315,10 @@ function activityPage() {
   return `${heading('A RECORD YOU CAN FOLLOW', 'Activity', 'Task changes, decisions, and completed work in one timeline.')}<section class="panel full-activity">${state.events.length ? activityList(state.events) : empty('Your story starts here.', 'Task activity appears here as you use your workspace.', '', 'activity')}</section>`;
 }
 function projectsPage() {
+  if (editingProject && project(editingProject)) return '<div id="project-editor"></div>';
+  editingProject = null;
   return `${heading('CONTEXT FOR YOUR AGENTS', 'Projects', 'Connect local folders. Each task runs inside its assigned project.', button('Connect folder', 'new-project', 'folder', 'primary'))}
-  ${comparisonPanel()}${backupPanel()}<div class="project-grid">${state.projects.map(p => `<article class="panel project-card"><span class="project-icon">${icon('folder')}</span><h3>${e(p.name)}</h3><p>${e(p.description || 'Local project workspace')}</p><code>${e(p.path)}</code>${!p.available ? '<div class="folder-missing">Folder unavailable. Update its location to continue.</div>' : ''}<p class="route-form-help">${p.memory ? `${e(p.memory.length)} / 4,000 memory characters` : 'No project memory yet'}</p><div class="project-card-bottom"><button class="text-button" data-action="project-edit" data-id="${p.id}">${p.available ? 'Edit project' : 'Reconnect folder'}</button><button class="text-button" data-action="project-task" data-id="${p.id}" ${p.available ? '' : 'disabled'}>Create task</button><button class="text-button" data-action="checkpoint-new" data-id="${p.id}">Save checkpoint</button></div><details><summary>Changes & rollback</summary><p class="route-form-help">Git repository root required. Includes tracked and nonignored files; ignored files and the staging index are left alone.</p>${(state.checkpoints || []).filter(c => c.projectId === p.id).map(c => `<p><button class="text-button" data-action="checkpoint-diff" data-id="${c.id}">${e(c.label)} · ${date(c.at)}</button></p>`).join('') || '<p>No saved checkpoints.</p>'}</details></article>`).join('')}</div>`;
+  ${comparisonPanel()}${backupPanel()}<div class="project-grid">${state.projects.map(p => `<article class="panel project-card"><span class="project-icon">${icon('folder')}</span><h3>${e(p.name)}</h3><p>${e(p.description || 'Local project workspace')}</p><code>${e(p.path)}</code>${!p.available ? '<div class="folder-missing">Folder unavailable. Update its location to continue.</div>' : ''}<p class="route-form-help">${p.memory ? `${e(p.memory.length)} / 4,000 memory characters` : 'No project memory yet'}</p><div class="project-card-bottom">${state.server.desktop && p.available ? `<button class="text-button" data-action="project-open" data-id="${e(p.id)}">${icon('code')}Open editor${editor?.dirty(p.id) ? ' •' : ''}</button>`:''}<button class="text-button" data-action="project-edit" data-id="${p.id}">${p.available ? 'Edit project' : 'Reconnect folder'}</button><button class="text-button" data-action="project-task" data-id="${p.id}" ${p.available ? '' : 'disabled'}>Create task</button><button class="text-button" data-action="checkpoint-new" data-id="${p.id}">Save checkpoint</button></div><details><summary>Changes & rollback</summary><p class="route-form-help">Git repository root required. Includes tracked and nonignored files; ignored files and the staging index are left alone.</p>${(state.checkpoints || []).filter(c => c.projectId === p.id).map(c => `<p><button class="text-button" data-action="checkpoint-diff" data-id="${c.id}">${e(c.label)} · ${date(c.at)}</button></p>`).join('') || '<p>No saved checkpoints.</p>'}</details></article>`).join('')}</div>`;
 }
 
 const providerDetails = {
@@ -465,6 +508,8 @@ document.addEventListener('click', async event => {
   if (!trigger || trigger.disabled) return;
   const action = trigger.dataset.action; const id = trigger.dataset.id;
   try {
+    if (action === 'project-open') return await openEditor(id);
+    if (action === 'project-list') { editingProject = null; render(); return; }
     if (action.startsWith('gw-')) {
       event.preventDefault();
       if (trigger.tagName==='BUTTON') trigger.disabled=true;
@@ -718,6 +763,7 @@ document.addEventListener('submit', async event => {
       return workflowForm(null,data.template);
     }
     if (form.id === 'backup-restore-form') {
+      if(editor?.dirty()) throw new Error('Save or discard edits and end active terminals before restoring a backup.');
       if (values.confirm !== 'RESTORE') throw new Error('Type RESTORE to confirm.');
       if (!values.file || values.file.size > 49*1024*1024) throw new Error('Choose a workspace backup smaller than 49 MB.');
       const document = JSON.parse(await values.file.text());
@@ -767,8 +813,9 @@ document.addEventListener('submit', async event => {
     }
     if (form.id === 'comment-form') { await api(`tasks/${form.dataset.id}/comment`, values); $('#comment-text').value = ''; await refresh(); return; }
     let result;
-    if (form.id === 'task-form') result = await api('tasks', taskPayload(form));
+    if (form.id === 'task-form') { result = await api('tasks', taskPayload(form)); form.editorCreated?.(result); }
     if (form.id === 'routine-form') result = await api(form.dataset.id ? `routines/${form.dataset.id}/update` : 'routines', { ...values, intervalMinutes: Number(values.intervalMinutes), requireTools: values.requireTools === 'on' });
+    if (form.id === 'project-form' && form.dataset.id && project(form.dataset.id)?.path!==values.path && editor?.dirty(form.dataset.id)) throw new Error('Save or discard edits and end active terminals before changing folders.');
     if (form.id === 'project-form') result = await api(form.dataset.id ? `projects/${form.dataset.id}/update` : 'projects', values);
     if (form.id === 'workflow-form') {
       const steps = $$('#workflow-step-list .workflow-step-form').map(card => ({
@@ -799,6 +846,7 @@ window.addEventListener('keydown', event => {
     else if (!event.shiftKey && index === links.length - 1) { event.preventDefault(); links[0]?.focus(); }
   }
 
+  if (event.target.closest?.('.xterm')) return;
   if ((event.metaKey || event.ctrlKey) && event.key === 'k') { event.preventDefault(); if (!$('.command-dialog')) openSearch(); else $('#command-search')?.focus(); }
   if (mobileMenuOpen && event.key === 'Escape') { mobileMenuOpen = false; render(); $('.mobile-menu-toggle')?.focus(); }
   if ($('.command-dialog') && ['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) {

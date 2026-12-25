@@ -1,3 +1,4 @@
+import { build } from 'esbuild';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, chmodSync, existsSync, readdirSync, lstatSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
@@ -33,9 +34,35 @@ try {
   mkdirSync(output, { recursive: true });
   rmSync(app, { recursive: true, force: true });
   for (const dir of ['MacOS', 'Resources/app/public', 'Resources/app/desktop', 'Resources/app/scripts', 'Resources/app/docs', 'Resources/runtime', 'Resources/licenses']) mkdirSync(path.join(contents, dir), { recursive: true });
-  for (const file of ['server.mjs', 'language.mjs', 'desktop/language-service.mjs', 'editor.mjs', 'ide.mjs', 'terminal.mjs', 'gateway.mjs', 'public/gateway.js', 'public/gateway.css', 'worktrees.mjs', 'workspace-backup.mjs', 'integrations.mjs', 'adapters.mjs', 'context.mjs', 'checkpoints.mjs', 'usage.mjs', 'preview.mjs', 'delivery.mjs', 'routing.mjs', 'openclaw.mjs', 'scripts/openclaw-mcp.mjs', 'package.json', 'README.md', 'docs/AGENT_ADAPTERS.md', 'public/index.html', 'public/app.js', 'public/style.css', 'public/workspace.css', 'desktop/server-entry.mjs', 'scripts/aim.mjs']) {
+  for (const file of ['server.mjs', 'language.mjs', 'desktop/language-service.mjs', 'editor.mjs', 'ide.mjs', 'terminal.mjs', 'public/editor.css', 'gateway.mjs', 'public/gateway.js', 'public/gateway.css', 'worktrees.mjs', 'workspace-backup.mjs', 'integrations.mjs', 'adapters.mjs', 'context.mjs', 'checkpoints.mjs', 'usage.mjs', 'preview.mjs', 'delivery.mjs', 'routing.mjs', 'openclaw.mjs', 'scripts/openclaw-mcp.mjs', 'package.json', 'README.md', 'docs/AGENT_ADAPTERS.md', 'public/index.html', 'public/app.js', 'public/style.css', 'public/workspace.css', 'desktop/server-entry.mjs', 'scripts/aim.mjs']) {
     cpSync(path.join(root, file), path.join(resources, 'app', file));
   }
+  const compiler=path.join(root,'node_modules/typescript');
+  const target=path.join(resources,'app/node_modules/typescript');
+  mkdirSync(path.join(target,'lib'),{recursive:true});
+  for(const file of ['LICENSE.txt','ThirdPartyNoticeText.txt','package.json','lib/typescript.js',...readdirSync(path.join(compiler,'lib')).filter(f=>f.startsWith('lib.')&&f.endsWith('.d.ts')).map(f=>'lib/'+f)])
+    cpSync(path.join(compiler,file),path.join(target,file));
+  const bundle = await build({entryPoints:[path.join(root,'desktop/editor.js')],bundle:true,minify:true,format:'esm',
+    // xterm creates its theme and renderer styles at runtime. Keep the desktop CSP intact.
+    plugins:[{name:'terminal-style-nonce',setup(builder){
+      builder.onLoad({filter:/xterm\.m?js$/},args=>({
+        contents:readFileSync(args.path,'utf8').replace(/([\w$.]+\.createElement\(["']style["']\))/g,
+          "Object.assign($1,{nonce:document.querySelector('meta[name=editor-style-nonce]').content})"),
+        loader:'js'
+      }));
+    }}],
+    target:'safari17',metafile:true,outfile:path.join(resources,'app/public/editor.js')});
+  const sheet=path.join(resources,'app/public/editor.css');
+  writeFileSync(sheet,readFileSync(path.join(root,'node_modules/@xterm/xterm/css/xterm.css'),'utf8')+'\n'+readFileSync(path.join(root,'public/editor.css'),'utf8'));
+  run('/usr/bin/xcrun',['clang','-O2','-Wall','-target',`${arch}-apple-macosx${minimum}`,'desktop/pty.c','-o',path.join(resources,'runtime/uh-pty')]);
+  run('/usr/bin/codesign',['--force','--sign','-',path.join(resources,'runtime/uh-pty')]);
+  const licenses = new Set();
+  for (const input of Object.keys(bundle.metafile.inputs)) {
+    let dir = path.dirname(path.resolve(input));
+    while (dir !== root && dir !== path.dirname(dir) && !existsSync(path.join(dir,'package.json'))) dir=path.dirname(dir);
+    if (dir!==root && existsSync(path.join(dir,'LICENSE'))) licenses.add(dir);
+  }
+  writeFileSync(path.join(resources,'licenses/Editor-LICENSES.txt'),[...licenses].map(dir=>path.relative(root,dir)+'\n'+readFileSync(path.join(dir,'LICENSE'),'utf8')).join('\n\n'));
   cpSync(node, path.join(resources, 'runtime/node'));
   chmodSync(path.join(resources, 'runtime/node'), 0o755);
   cpSync(npmRoot, path.join(resources, 'runtime/lib/node_modules/npm'), { recursive: true });
