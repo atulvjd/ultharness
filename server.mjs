@@ -1,3 +1,6 @@
+import {languageTools} from './language.mjs';
+import { ideAction } from './ide.mjs';
+import { terminals } from './terminal.mjs';
 import { createGateway } from './gateway.mjs';
 import { workspaceBase, openWorkspace, verifyWorkspace, isolatedDiff, applyIsolated } from './worktrees.mjs';
 import { backupDocument, restoreDocument } from './workspace-backup.mjs';
@@ -116,6 +119,8 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
   }
   const todayUsage = () => dailyUsage(state.tasks.filter(t=>!native(getAgent(t.agentId).kind)));
   const dailyLimitReached = () => !!state.dailyTokenBudget && todayUsage().tokens >= state.dailyTokenBudget;
+  const terminalPool = terminals();
+  const languagePool = languageTools();
   const gateway = createGateway({ db, keyFor, broadcast, readBody, locked:routeLock,
     profiles:() => [{ ...state.routing, id:'current', name:state.routing.provider === 'openrouter' ? 'OpenRouter' : 'OmniRoute' }, ...state.integrations] });
   function snapshot() {
@@ -726,7 +731,8 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    const styleNonce = randomUUID();
+    res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self' 'nonce-${styleNonce}'; img-src 'self' data:; connect-src 'self'; frame-src http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
     const json = (value, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)); };
     try {
       if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host || '')) throw fail('Local access only', 403);
@@ -777,11 +783,18 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       }
       if (req.method === 'POST' && route.startsWith('/api/')) {
         const parts = route.split('/').filter(Boolean);
-        if (parts[1] === 'gateway') {
+        if (parts[1] === 'gateway' || parts[1] === 'editor') {
           const presented = Buffer.from(req.headers['x-ultharness-control'] || '');
           const expected = Buffer.from(gatewayControl);
           if (!expected.length || presented.length !== expected.length || !timingSafeEqual(presented, expected)) throw fail('Open the macOS app to use this feature.',403);
-          return json(await gateway.manage(parts[2],await readBody(req)));
+          if (parts[1] === 'gateway') return json(await gateway.manage(parts[2],await readBody(req)));
+          if (parts[2]==='end-terminals') { terminalPool.close(); return json({ok:true}); }
+          const input = await readBody(req, ['save','create','language'].includes(parts[2]) ? 7*1024*1024 : 300000);
+          const project = getProject(input.projectId);
+          if (project.path !== input.root) throw fail('The project folder changed. Reopen the project.',409);
+          if (parts[2]==='language') return json(await languagePool.perform(project.path,input));
+          if (parts[2]?.startsWith('term-')) return json(await terminalPool.perform(project,parts[2],input));
+          return json(await ideAction(project.path,parts[2],input));
         }
         const body = await readBody(req, route === '/api/workspace/restore' ? 50*1024*1024 : 50000);
         if (route === '/api/settings/daily-budget') {
@@ -1079,14 +1092,17 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         throw fail('Unknown action', 404);
       }
       if (req.method !== 'GET') throw fail('Not found', 404);
-      const asset = { '/gateway.js':['gateway.js','text/javascript'], '/gateway.css':['gateway.css','text/css'], '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/workspace.css': ['workspace.css', 'text/css'] }[route];
+      const asset = { '/editor.js':['editor.js','text/javascript'], '/editor.css':['editor.css','text/css'], '/gateway.js':['gateway.js','text/javascript'], '/gateway.css':['gateway.css','text/css'], '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/workspace.css': ['workspace.css', 'text/css'] }[route];
       if (!asset) throw fail('Not found', 404);
-      res.writeHead(200, { 'Content-Type': `${asset[1]}; charset=utf-8`, 'Cache-Control': 'no-cache' }); res.end(readFileSync(path.join(HERE, 'public', asset[0])));
+      res.writeHead(200, { 'Content-Type': `${asset[1]}; charset=utf-8`, 'Cache-Control': 'no-cache' }); const resource = readFileSync(path.join(HERE, 'public', asset[0]));
+      res.end(route === '/' ? resource.toString().replace('EDITOR_STYLE_NONCE',styleNonce) : resource);
     } catch (err) { if (!res.headersSent) json({ error: err.message }, err.status || 500); else res.end(); }
   });
   async function close() {
     closing = true; clearInterval(timer); clearInterval(heartbeat);
     for (const [taskId, value] of active) { stopProcess(value.child); const task = getTask(taskId); if (!terminal(task.status)) { task.status = 'failed'; task.interruptedAt = stamp(); task.error = 'Server stopped during this run. Review logs and run again.'; } }
+    terminalPool.close();
+    languagePool.close();
     await gateway.close();
     await Promise.allSettled([...previews.values()].map(async preview => (await preview).close()));
     persist(); for (const client of clients) client.end(); clients.clear();
