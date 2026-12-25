@@ -6,6 +6,7 @@ import UserNotifications
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, UNUserNotificationCenterDelegate, WKScriptMessageHandler {
+    private let gatewayControl = UUID().uuidString + UUID().uuidString
     private let desktopToken = UUID().uuidString + UUID().uuidString
     private var checkingUpdates = false
     private let keychainService = "local.ultharness.gateway"
@@ -366,6 +367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let entry = resources.appendingPathComponent("app/desktop/server-entry.mjs")
         guard FileManager.default.isExecutableFile(atPath: node.path), FileManager.default.fileExists(atPath: entry.path) else { fail("The bundled Node runtime or application files are missing. Reinstall Ultharness."); return }
         var env = environment()
+        env["ULTHARNESS_GATEWAY_CONTROL"] = gatewayControl
         env["ULTHARNESS_DESKTOP_CONTROL"] = desktopToken
         env["ULTHARNESS_DATA"] = dataFolder.appendingPathComponent("workspace").path
         env["ULTHARNESS_ROOT"] = ProcessInfo.processInfo.environment["ULTHARNESS_DESKTOP_ROOT"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents").path
@@ -401,6 +403,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func showDashboard(_ url: URL) {
         guard baseURL == nil else { return }
         baseURL = url
+        let control = WKUserScript(source: "if(location.origin === '\(url.absoluteString)') window.ultharnessGatewayControl = '\(gatewayControl)'", injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        webView.configuration.userContentController.addUserScript(control)
         window.subtitle = "Private desktop workspace"
         Task {
             if !smoke { await restoreGatewayKeys() }

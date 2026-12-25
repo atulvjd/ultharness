@@ -1,3 +1,4 @@
+import { createGateway } from './gateway.mjs';
 import { workspaceBase, openWorkspace, verifyWorkspace, isolatedDiff, applyIsolated } from './worktrees.mjs';
 import { backupDocument, restoreDocument } from './workspace-backup.mjs';
 import { adapterSettings, resolveExecutable, adapterArgs, adapterEnvironment } from './adapters.mjs';
@@ -27,7 +28,7 @@ const projectExclusive = kind => !['workspace', 'health'].includes(kind);
 const terminal = status => ['done', 'failed', 'cancelled'].includes(status);
 const bytes = n => `${(Number(n) / 1024 ** 3).toFixed(1)} GB`;
 
-export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(HERE, '.ultharness'), root = process.env.ULTHARNESS_ROOT || HERE, tickMs = 15000, desktopToken = '' } = {}) {
+export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(HERE, '.ultharness'), root = process.env.ULTHARNESS_ROOT || HERE, tickMs = 15000, desktopToken = '', gatewayControl = '' } = {}) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(dataDir, 'workspace.sqlite'));
   db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, body TEXT NOT NULL)');
@@ -115,8 +116,10 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
   }
   const todayUsage = () => dailyUsage(state.tasks.filter(t=>!native(getAgent(t.agentId).kind)));
   const dailyLimitReached = () => !!state.dailyTokenBudget && todayUsage().tokens >= state.dailyTokenBudget;
+  const gateway = createGateway({ db, keyFor, broadcast, readBody, locked:routeLock,
+    profiles:() => [{ ...state.routing, id:'current', name:state.routing.provider === 'openrouter' ? 'OpenRouter' : 'OmniRoute' }, ...state.integrations] });
   function snapshot() {
-    return { ...state, dailyUsage:todayUsage(), integrationPresets:gatewayPresets, installedApps:installedApps.map(app => ({...app, installed:!!executable(app.command)})), integrations:state.integrations.map(p => ({...p,keyConfigured:!!keyFor(p)})), usageTotals: usageTotals(state.tasks.filter(t => !native(getAgent(t.agentId).kind))), projects: state.projects.map(project => ({ ...project, available: existsSync(project.path) && statSync(project.path).isDirectory() })),
+    return { ...state, gateway:gateway.snapshot(), dailyUsage:todayUsage(), integrationPresets:gatewayPresets, installedApps:installedApps.map(app => ({...app, installed:!!executable(app.command)})), integrations:state.integrations.map(p => ({...p,keyConfigured:!!keyFor(p)})), usageTotals: usageTotals(state.tasks.filter(t => !native(getAgent(t.agentId).kind))), projects: state.projects.map(project => ({ ...project, available: existsSync(project.path) && statSync(project.path).isDirectory() })),
       workflows: state.workflows.map(workflow => {
         const steps = workflow.taskIds.map(getTask);
         const status = steps.every(t => t.status === 'done') ? 'done' : steps.some(t => ['failed', 'cancelled'].includes(t.status)) ? 'blocked' : steps.some(t => t.status === 'running') ? 'running' : !workflow.enabled ? 'paused' : workflow.error ? 'blocked' : steps.some(t => t.status === 'approval') ? 'approval' : 'ready';
@@ -284,6 +287,10 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (agent.kind === 'custom') { if (routeLock) throw fail('Custom agents are disabled in OmniRoute-only mode',409); if (body.route && body.route !== 'direct') throw fail('Custom agents manage their own model connection. Choose CLI default.'); return {provider:'direct'}; }
     body = { ...body, route: body.route ?? (routeLock ? 'omniroute' : 'direct') };
     if (native(agent.kind)) return { provider: 'direct' };
+    if (String(body.route).startsWith('combo:')) {
+      if (agent.kind !== 'codex' || routeLock) throw fail('Local combos require Codex and unrestricted routing.');
+      return gateway.taskRoute(body.route.slice(6));
+    }
     if (String(body.route).startsWith('profile:')) {
       const profile = state.integrations.find(p => p.id === body.route.slice(8));
       if (!profile) throw fail('Saved gateway connection not found',404);
@@ -492,9 +499,14 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     const prompt = buildPrompt(task, agent, allowance);
     log(task, `Starting ${agent.kind} in ${task.mode === 'edit' ? 'workspace edit' : 'review'} mode.`, 'info');
     if (['omniroute', 'openrouter', 'compatible'].includes(task.routeSnapshot?.provider)) log(task, `Model route: ${task.routeSnapshot.provider} · ${task.routeSnapshot.model} · ${task.routeSnapshot.baseUrl}`);
-    let runEnv;
-    try { runEnv = adapter ? adapterEnvironment(adapter) : routingEnvironment(agent.kind, task.routeSnapshot, keyFor(task.routeSnapshot)); if (adapter) { args = adapterArgs(adapter, task.mode, prompt); for (const source of Object.values(adapter.environment)) if (process.env[source]) redactions.add(process.env[source]); } }
-    catch (error) { complete(task, '', error.message); return; }
+    let runEnv, session;
+    try {
+      if (task.routeSnapshot?.comboId) {
+        session = gateway.issueSession(task.routeSnapshot, task);
+        redactions.add(session.token);
+      }
+      runEnv = adapter ? adapterEnvironment(adapter) : routingEnvironment(agent.kind, task.routeSnapshot, session?.token || keyFor(task.routeSnapshot)); if (adapter) { args = adapterArgs(adapter, task.mode, prompt); for (const source of Object.values(adapter.environment)) if (process.env[source]) redactions.add(process.env[source]); } }
+    catch (error) { session?.release(); complete(task, '', error.message); return; }
     const claw = task.connections?.find(c => c.integration === 'openclaw');
     if (claw && openClawKeys.has(claw.args[1])) runEnv.OPENCLAW_GATEWAY_TOKEN = openClawKeys.get(claw.args[1]);
     const child = spawn(binary, args, { cwd: project.path, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', env: runEnv });
@@ -581,6 +593,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     child.stdin.end(adapter?.input === 'argument' ? undefined : agent.kind === 'antigravity' ? JSON.stringify({event:'user',message:{content:prompt}}) + '\n' : prompt);
     child.once('error', err => { providerError = err.message; });
     child.once('close', (code, signal) => {
+      session?.release();
       clearTimeout(timeout);
       if (closing) return;
       if (terminal(task.status)) { active.delete(task.id); change(); pump(); return; }
@@ -629,7 +642,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     if (task.dependsOnId && getTask(task.dependsOnId).status !== 'done') {
       throw fail('Complete the dependency before running this task', 409);
     }
-    if (!cycleApproval && !native(agent.kind) && task.routing?.provider !== 'direct' && !task.routing?.integrationId && task.routing?.provider !== state.routing.provider) throw fail('This task’s selected gateway changed. Configure its provider on Model routing before submitting.');
+    if (!cycleApproval && !native(agent.kind) && task.routing?.provider !== 'direct' && !task.routing?.integrationId && !task.routing?.comboId && task.routing?.provider !== state.routing.provider) throw fail('This task’s selected gateway changed. Configure its provider on Model routing before submitting.');
     const sourceRoot = getProject(task.projectId).path;
     if (task.isolated && !task.workspaceBase) task.workspaceBase = workspaceBase(sourceRoot);
     if (task.isolated && task.worktree) verifyWorkspace(sourceRoot,dataDir,task);
@@ -700,8 +713,14 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
 
   async function readBody(req, limit = 50000) {
     if (!req.headers['content-type']?.startsWith('application/json')) throw fail('Use application/json', 415);
-    let body = '';
-    for await (const chunk of req) { body += chunk; if (body.length > limit) throw fail('Request too large', 413); }
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > limit) throw fail('Request too large', 413);
+      chunks.push(chunk);
+    }
+    const body = Buffer.concat(chunks).toString('utf8');
     try { return JSON.parse(body || '{}'); } catch { throw fail('Invalid JSON'); }
   }
   const server = http.createServer(async (req, res) => {
@@ -757,8 +776,14 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
         res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Disposition': `attachment; filename="${item.name.replace(/[^a-zA-Z0-9_. -]/g, '_')}"`, 'Cache-Control': 'no-store' }); return res.end(item.content);
       }
       if (req.method === 'POST' && route.startsWith('/api/')) {
-        const body = await readBody(req, route === '/api/workspace/restore' ? 50*1024*1024 : 50000);
         const parts = route.split('/').filter(Boolean);
+        if (parts[1] === 'gateway') {
+          const presented = Buffer.from(req.headers['x-ultharness-control'] || '');
+          const expected = Buffer.from(gatewayControl);
+          if (!expected.length || presented.length !== expected.length || !timingSafeEqual(presented, expected)) throw fail('Open the macOS app to use this feature.',403);
+          return json(await gateway.manage(parts[2],await readBody(req)));
+        }
+        const body = await readBody(req, route === '/api/workspace/restore' ? 50*1024*1024 : 50000);
         if (route === '/api/settings/daily-budget') {
           state.dailyTokenBudget = tokenBudget(body.tokenBudget); change(); pump(); return json({tokenBudget:state.dailyTokenBudget,usage:todayUsage()});
         }
@@ -769,6 +794,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           state.workflowTemplates.unshift(template); change(); return json(template,201);
         }
         if (route === '/api/workspace/restore') {
+          if (gateway.running()) throw fail('Stop the local gateway before restoring your workspace.',409);
           if (body.confirm !== 'RESTORE') throw fail('Confirm replacement of the workspace.');
           if (active.size || state.deliveries.some(d=>['planning','building','checking','reviewing'].includes(d.status))) throw fail('Stop active work before restoring.',409);
           const replacement = restoreDocument(body.document);
@@ -1061,6 +1087,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
   async function close() {
     closing = true; clearInterval(timer); clearInterval(heartbeat);
     for (const [taskId, value] of active) { stopProcess(value.child); const task = getTask(taskId); if (!terminal(task.status)) { task.status = 'failed'; task.interruptedAt = stamp(); task.error = 'Server stopped during this run. Review logs and run again.'; } }
+    await gateway.close();
     await Promise.allSettled([...previews.values()].map(async preview => (await preview).close()));
     persist(); for (const client of clients) client.end(); clients.clear();
     await new Promise(resolve => server.close(resolve)); db.close();
