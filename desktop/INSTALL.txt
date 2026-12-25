@@ -79,3 +79,25 @@ and tool events. Never paste keys into adapter arguments or exported JSON.
 
 Notifications: enable from the Ultharness application menu. Mission budgets,
 interrupted-work recovery and focused task starters are available in the app.
+
+PROJECT EDITOR
+Open Projects and choose Open editor on a connected folder. Open a file to
+edit, use Command-S to save or choose Agent to prepare a Quick Ask.
+Command-P finds files, Shift-Command-F searches the project and
+Shift-Command-P opens editor commands. Use Command-click on a JS or TS
+symbol to find its local definition. The Git panel works at a repository root.
+The terminal starts zsh in the project folder. Run and Debug execute saved
+files with your user permissions. Only run code you trust. Node is bundled.
+Other language runtimes must be installed separately.
+Unsaved tabs stay in memory until you close or reload the app.
+
+OPTIONAL LOCAL CLIENT GATEWAY
+Add endpoints under Apps & gateways. In Model routing, expand Advanced
+routing to choose a combo, set up client keys and start the local gateway.
+Copy the local base URL. Port 20129 is the
+default. The listener is off at launch. A client key authorizes requests
+without per-task approval. Quitting stops the listener.
+
+In OmniRoute-only mode, only the pinned combo is available. The local client
+key is separate from your upstream OmniRoute credential. Your other settings
+and keys remain separate when you switch routing modes.

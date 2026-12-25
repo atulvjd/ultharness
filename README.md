@@ -2,6 +2,35 @@
 
 A local workspace for client delivery, coding agents, and recurring operations. Turn a detailed brief into implementation, recorded checks, independent review, and bounded repair cycles.
 
+## Project editor · 0.20.0
+
+Ultharness opens in **Overview**. In the Mac app, choose **Projects → Open editor** (⌘5 opens Projects). The editor runs locally and needs no AI subscription.
+
+- **Navigate** with ⌘P for files, ⇧⌘F for project search, ⌃G for a line, and ⇧⌘P for commands. Search reads saved source files and caps results at 300 lines. Use the explorer to create files and folders or filter the visible tree. The start screen lists the last three saved files opened during this session. Toggle focus mode with ⇧⌘E to hide the navigation and side panels.
+- **Edit** in tabs or split two open files with ⌘\\. Use ⌘F to find and replace, ⌘S to save, and ⌥⌘S to save all. Compare unsaved edits with the saved version from the breadcrumb bar.
+- **Code intelligence** includes syntax highlighting, folding, outline and parser diagnostics where supported. For JS and TS, hover for types and use ⌘-click or F12 for definitions. The bundled TypeScript service uses the active buffer, saved relative imports and standard library declarations. It uses built-in compiler settings and skips installed packages, plugins and tsconfig aliases. Type analysis is limited to 300,000 characters per active file.
+- **Run and debug** saved files using the toolbar. The terminal opens zsh in the project directory (Control + backtick). Hiding a terminal keeps it running. End it with the trash button. Up to four processes can run at once. The app bundles Node and npm. Other runtimes must be installed locally. JavaScript and supported TypeScript use Node Inspector, and Python uses pdb. The terminal accepts debugger commands. Only run trusted projects as commands run with your Mac account permissions.
+- **Source control** shows history, working tree and staged diffs, with individual stage and unstage buttons. Connect the Git repository root and install the macOS command line tools.
+- **Agent** (⌘L) prepares a Quick Ask about a saved file or highlighted range. The file remains in scope. Review the request, context, model and token budget before approval. In Suggest edit mode, a single fenced replacement can be reviewed as a diff while the original tab and session are open. Apply changes to the buffer, then save separately.
+
+Tabs and edits stay in memory when switching views. Save before quitting or reloading. The editor accepts UTF-8 source files up to 1 MiB and uses the same exclusions as focused context. Hard links, mixed line endings and files without write permission are read-only. A save checks the disk version before replacing the file. If a conflict occurs, copy your edits before reloading from disk.
+
+## Optional model routing
+
+The existing agent and delivery flows continue to work with the local gateway switched off.
+
+1. Open **Apps & gateways → Provider tools** and add a local or hosted endpoint. **Check catalog** reads model names without starting inference. A successful catalog request cannot confirm model availability or quota.
+2. In **Model routing → Advanced routing → Model combos**, give a model or group an alias. Pick priority, round robin, weighted selection or fastest response headers. **Preview order** simulates one selection without sending a prompt. If an endpoint changes, review and resave its target.
+3. In **Advanced routing → Client keys**, create a key scoped to one combo or all current and future combos. Copy it once. The app stores a hash and the final four characters. Set daily request and reported token limits per key. An authorized client can call the models without task approval. Missing, late or concurrent usage reports can exceed a token limit. These limits are separate from the workspace agent budget.
+4. Open **Advanced routing → Local gateway** to start the listener. It defaults to `http://127.0.0.1:20129/v1` and stops on quit. Use your key as a bearer token or x-api-key. GET `/models` lists enabled aliases. POST `/responses`, `/chat/completions` and `/messages` forward JSON or streamed responses. Every target needs to support the client's protocol. The gateway replaces the model with the selected ID and supplies the endpoint credential.
+5. Check **Token usage → Gateway usage** to see the last 500 gateway calls, including attempted targets, time to headers, duration and reported usage. Request bodies and responses stay out of gateway logs. Clearing history resets fastest-route measurements and leaves daily quota counters intact.
+
+Connection failures, HTTP 408, 429 and server errors can send the same request to another listed provider. Each attempt could incur costs. Once a successful response starts, the gateway does not retry it. Check every destination before enabling a combo. Gateway keys, combinations and logs stay on this Mac and are separate from workspace backup exports.
+
+Standalone Codex tasks can select an enabled combo while the listener is running. Approval pins the combo revision and the endpoints. Each run gets temporary access to that combo. Direct CLI and upstream-only tasks remain visible in **Token usage**.
+
+With `ULTHARNESS_OMNIROUTE_ONLY=1`, the app shows one read-only combo and requires the restricted OmniRoute key. Client keys are scoped to that exact endpoint and model. Extra request fields are rejected. The advertised catalog is for browsing only. Existing agent runs continue to connect to OmniRoute directly. To manage additional providers and combos, set the flag to 0 in the desktop settings file and restart the app. Restricted keys do not carry over to unrestricted mode.
+
 ## Separate desktop apps
 
 Ultharness is the coding and delivery workspace. Newt is maintained in its own `newtv1` repository with a separate app, bundle identifier, settings, and installer. Build Ultharness here with `npm run package:mac`; build Newt from its own repository with `bash scripts/build-app.sh`. Ultharness does not bundle or launch Newt.
