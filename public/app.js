@@ -1,3 +1,4 @@
+import { gatewayUI } from './gateway.js';
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -51,6 +52,7 @@ const taskName = t => `UH-${String(t.number).padStart(3, '0')}`;
 const isNative = a => ['workspace', 'health', 'verification'].includes(a.kind);
 const finished = t => ['done', 'failed', 'cancelled'].includes(t.status);
 const date = value => value ? new Date(value).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+const gateway = gatewayUI({getState:()=>state,e,icon,openDialog,closeDialog,api,toast,refresh,render,taskForm,navigate,date});
 function ago(value) {
   const n = Math.max(0, (Date.now() - Date.parse(value)) / 1000);
   return n < 60 ? 'just now' : n < 3600 ? `${Math.floor(n / 60)}m ago` : n < 86400 ? `${Math.floor(n / 3600)}h ago` : `${Math.floor(n / 86400)}d ago`;
@@ -79,6 +81,8 @@ function navigate(next) { mobileMenuOpen = false; view = next; query = ''; locat
 
 function render() {
   window.ultharnessTaskStatuses = state?.tasks?.map(t=>({id:t.id,title:t.title,status:t.status})) || [];
+  const filter = document.activeElement?.id === 'gw-search' ? document.activeElement : null;
+  const mapScroll = $('.gw-map')?.scrollLeft;
   const liveLog = $('.mission-log');
   const logPosition = liveLog ? { top: liveLog.scrollTop, follow: liveLog.scrollHeight - liveLog.scrollTop - liveLog.clientHeight < 60 } : null;
   const expandedDetails = $$('main details[data-preserve-key][open]').map(el => el.dataset.preserveKey);
@@ -94,6 +98,11 @@ function render() {
   ${sidebar()}
   <div class="shell"><header class="topbar"><div class="topbar-start"><button class="icon-button mobile-menu-toggle" data-action="toggle-menu" aria-label="${mobileMenuOpen ? 'Close navigation' : 'Open navigation'}" aria-expanded="${mobileMenuOpen}" aria-controls="workspace-navigation">${icon(mobileMenuOpen ? 'close' : 'menu')}</button><div class="breadcrumbs">Workspace ${icon('chevron')} <span>${current[2]}</span></div></div><div class="topbar-right"><button class="workspace-search" data-action="open-search" aria-label="Search workspace">${icon('search')}<span>Search workspace</span><kbd>⌘ K</kbd></button><span class="connection ${connected ? '' : 'offline'}"><span class="dot"></span>${connected ? 'Local server online' : 'Reconnecting…'}</span><button class="icon-button notification ${approvals.length ? 'has-notification' : ''}" data-action="approvals" aria-label="View approvals">${icon('bell')}${approvals.length ? `<b>${approvals.length}</b>` : ''}</button><span class="top-avatar" title="Workspace owner">Y</span></div></header>
   <main id="main-content" tabindex="-1"><div class="page-content" data-view="${e(view)}">${view === 'overview' ? overview(approvals, running) : view === 'live' ? livePage() : view === 'deliveries' ? deliveriesPage() : view === 'connections' ? connectionsPage() : view === 'tasks' ? tasksPage() : view === 'workflows' ? workflowsPage() : view === 'team' ? teamPage() : view === 'routines' ? routinesPage() : view === 'artifacts' ? artifactsPage() : view === 'activity' ? activityPage() : view === 'integrations' ? integrationsPage() : view === 'routing' ? routingPage() : view === 'usage' ? usagePage() : projectsPage()}</div><footer><span><span class="tiny-brand">uh</span> A little focus. A lot of possibility.</span><span><span class="dot"></span>LOCAL WORKSPACE <span class="mono">v${e(state.server.version)}</span></span></footer></main></div>`;
+  if (filter && $('#gw-search')) {
+    $('#gw-search').focus({preventScroll:true});
+    $('#gw-search').setSelectionRange(filter.selectionStart,filter.selectionEnd);
+  }
+  if (mapScroll && $('.gw-map')) $('.gw-map').scrollLeft = mapScroll;
   document.body.classList.toggle('menu-open', mobileMenuOpen);
   $('.sidebar').inert = compactNavigation.matches && !mobileMenuOpen;
   $('.shell').inert = compactNavigation.matches && mobileMenuOpen;
@@ -296,14 +305,15 @@ function filterModels() {
 }
 function routingPage() {
   const r = state.routing.locked ? { ...state.routing, models: [state.routing.defaultModel] } : state.routing;
-  const gateway = r.provider === 'openrouter' ? 'OpenRouter' : 'OmniRoute';
+  const gatewayLabel = r.provider === 'openrouter' ? 'OpenRouter' : 'OmniRoute';
   const dashboard = r.provider === 'openrouter' ? 'https://openrouter.ai/' : r.baseUrl.replace(/\/v1$/, '');
-  return `<div class="routing-saved-link"><a href="#integrations" class="text-link">${icon('plus')}Add apps & saved gateways</a></div>${heading('ONE GATEWAY, YOUR CHOICE OF MODELS', 'Model routing', 'Connect OpenRouter or OmniRoute, then choose a model for your mission.', `<a class="button" href="${e(dashboard)}" target="_blank" rel="noopener noreferrer">${icon('link')}Open ${gateway}</a>`)}
+  return `<div class="routing-saved-link"><a href="#integrations" class="text-link">${icon('plus')}Add apps & saved gateways</a></div>${heading('ONE GATEWAY, YOUR CHOICE OF MODELS', 'Model routing', 'Connect OpenRouter or OmniRoute, then choose a model for your mission.', `<a class="button" href="${e(dashboard)}" target="_blank" rel="noopener noreferrer">${icon('link')}Open ${gatewayLabel}</a>`)}
+    ${gateway.section('routing')}
     ${r.locked ? '<div class="info-strip">OmniRoute-only mode is enabled. This server blocks direct CLI accounts and other models. Gateway settings are fixed by the local environment.</div>' : ''}
-    <div class="routing-flow"><div>${icon('tasks')}<span>Ultharness task</span></div>${icon('arrow')}<div>${icon('terminal')}<span>Codex or Claude</span></div>${icon('arrow')}<div class="flow-accent">${icon('link')}<span>${gateway}</span></div>${icon('arrow')}<div>${icon('code')}<span>Your chosen model</span></div></div>
+    <div class="routing-flow"><div>${icon('tasks')}<span>Ultharness task</span></div>${icon('arrow')}<div>${icon('terminal')}<span>Codex or Claude</span></div>${icon('arrow')}<div class="flow-accent">${icon('link')}<span>${gatewayLabel}</span></div>${icon('arrow')}<div>${icon('code')}<span>Your chosen model</span></div></div>
     ${r.models.length ? `<div class="provider-grid">${providerCards()}</div><div class="catalog-controls"><span>Catalog access does not verify model availability or remaining quota.</span><button class="text-button" data-action="provider-filter" data-prefix="">Show all providers</button></div>` : ''}
     ${r.defaultModel ? `<div class="default-route panel"><span class="routine-icon">${icon('link')}</span><div><small>DEFAULT MODEL OR COMBO</small><strong>${e(r.defaultModel)}</strong><p>Try a short response through your coding agent and save the result as a task report.</p></div><button class="button primary" data-action="model-demo" data-model="${e(r.defaultModel)}">${icon('play')}Create demo task</button></div>` : ''}
-    <div class="routing-layout"><section class="panel routing-settings"><div class="panel-heading"><h2>${gateway} connection</h2><span class="badge ${r.status === 'connected' ? 'done' : r.status === 'error' ? 'failed' : 'queued'}"><span class="dot"></span>${r.status === 'connected' ? 'Last check passed' : r.status === 'error' ? 'Needs attention' : 'Not tested'}</span></div>
+    <div class="routing-layout"><section class="panel routing-settings"><div class="panel-heading"><h2>${gatewayLabel} connection</h2><span class="badge ${r.status === 'connected' ? 'done' : r.status === 'error' ? 'failed' : 'queued'}"><span class="dot"></span>${r.status === 'connected' ? 'Last check passed' : r.status === 'error' ? 'Needs attention' : 'Not tested'}</span></div>
       <form id="routing-form"><div class="form-content"><label>Provider<select name="provider"><option value="omniroute" ${r.provider !== 'openrouter' ? 'selected' : ''}>OmniRoute · local or hosted router</option><option value="openrouter" ${r.provider === 'openrouter' ? 'selected' : ''}>OpenRouter · direct API through Codex</option></select></label><label>Gateway base URL<input name="baseUrl" type="url" required value="${e(r.baseUrl)}" placeholder="http://127.0.0.1:20128/v1"><small>A local HTTP endpoint or a remote HTTPS endpoint. The /v1 suffix is added automatically.</small></label>
       <label>Default model or combo <span class="optional">optional</span><input name="defaultModel" list="routing-default-models" maxlength="200" value="${e(r.defaultModel)}" placeholder="Choose from the catalog or enter an exact ID"><datalist id="routing-default-models">${r.models.map(model => `<option value="${e(model)}"></option>`).join('')}</datalist><small>Used when a task selects OmniRoute without its own model ID.</small></label>
       <label>Gateway API key <span class="optional">optional</span><input name="apiKey" type="password" autocomplete="new-password" placeholder="${r.keyConfigured ? 'A key is configured; leave blank to keep it' : 'Only if your gateway requires authentication'}"><small>New keys stay in this server session. For restarts, set ${r.provider === 'openrouter' ? 'OPENROUTER_API_KEY' : 'OMNIROUTE_API_KEY'} in your local .env file.</small></label>
@@ -316,12 +326,12 @@ function routingPage() {
     <div class="info-strip">${icon('shield')}<span>Each AI task still requires approval. Its approval screen shows the gateway and model. Provider credentials and fallback policies are managed in your selected gateway. OpenRouter requires a key; model support and free quotas vary.</span></div>`;
 }
 
-function routingFields(routing = { provider:'direct' }) {
+function routingFields(routing = { provider:'direct' }, allowCombos = false) {
   if (state.routing.locked) return `<div data-routing-fields><input type="hidden" name="route" value="omniroute"><input type="hidden" name="model" value="${e(state.routing.defaultModel)}"><p class="route-form-help">OmniRoute-only mode · ${e(state.routing.defaultModel)}. Other connections and CLI accounts are disabled on this server.</p></div>`;
-  const selected = routing.integrationId ? `profile:${routing.integrationId}` : routing.provider;
+  const selected = routing.comboId ? 'combo:'+routing.comboId : routing.integrationId ? `profile:${routing.integrationId}` : routing.provider;
   const profile = (state.integrations || []).find(p=>p.id === routing.integrationId);
   const models = profile?.models || state.routing.models;
-  return `<div data-routing-fields><div class="form-row"><label>Model connection<select name="route"><option value="direct" ${selected === 'direct' ? 'selected':''}>CLI account · no gateway</option><option value="${e(state.routing.provider)}" ${selected === state.routing.provider ? 'selected':''}>${state.routing.provider === 'openrouter' ? 'OpenRouter':'OmniRoute'} · current gateway</option>${routing.integrationId && !profile ? `<option value="profile:${e(routing.integrationId)}" selected>Removed connection · choose another</option>`:''}${(state.integrations || []).map(p=>`<option value="profile:${e(p.id)}" ${selected === `profile:${p.id}` ? 'selected':''}>${e(p.name)} · saved connection</option>`).join('')}</select></label><label data-model-field ${selected === 'direct' ? 'hidden':''}>Model or combo<input name="model" list="task-route-models" maxlength="200" value="${e(routing.model || (routing.integrationId ? profile?.model || '' : state.routing.defaultModel))}" placeholder="Exact model ID"><datalist id="task-route-models">${models.slice(0,1000).map(model=>`<option value="${e(model)}"></option>`).join('')}</datalist></label></div><p class="route-form-help">Saved connections keep their own endpoint and model. Add more under Apps & gateways. Antigravity uses its own CLI account.</p></div>`;
+  return `<div data-routing-fields><div class="form-row"><label>Model connection<select name="route"><option value="direct" ${selected === 'direct' ? 'selected':''}>CLI account · no gateway</option><option value="${e(state.routing.provider)}" ${selected === state.routing.provider ? 'selected':''}>${state.routing.provider === 'openrouter' ? 'OpenRouter':'OmniRoute'} · current gateway</option>${allowCombos && !state.routing.locked && state.gateway.running ? state.gateway.combos.filter(c=>c.enabled&&!c.targets.some(t=>t.missing)).map(c=>`<option value="combo:${c.id}" ${selected==='combo:'+c.id?'selected':''}>${e(c.name)} · local combo (Codex)</option>`).join(''):''}${routing.integrationId && !profile ? `<option value="profile:${e(routing.integrationId)}" selected>Removed connection · choose another</option>`:''}${(state.integrations || []).map(p=>`<option value="profile:${e(p.id)}" ${selected === `profile:${p.id}` ? 'selected':''}>${e(p.name)} · saved connection</option>`).join('')}</select></label><label data-model-field ${selected === 'direct' ? 'hidden':''}>Model or combo<input name="model" list="task-route-models" maxlength="200" value="${e(routing.model || (routing.integrationId ? profile?.model || '' : state.routing.defaultModel))}" placeholder="Exact model ID"><datalist id="task-route-models">${models.slice(0,1000).map(model=>`<option value="${e(model)}"></option>`).join('')}</datalist></label></div><p class="route-form-help">Saved connections keep their own endpoint and model. Add more under Apps & gateways. Antigravity uses its own CLI account.</p></div>`;
 }
 function syncRoutingFields(form) {
   if (!form?.elements.agentId) return;
@@ -330,8 +340,8 @@ function syncRoutingFields(form) {
   fields.hidden = isNative(agent(form.elements.agentId.value));
   if (form.elements.route?.tagName === 'SELECT') {
     const ownAccount = ['antigravity','custom'].includes(agent(form.elements.agentId.value)?.kind);
-    for (const option of form.elements.route.options) option.disabled = ownAccount && option.value !== 'direct';
-    if (ownAccount) form.elements.route.value = 'direct';
+    for (const option of form.elements.route.options) option.disabled = ownAccount && option.value !== 'direct' || option.value.startsWith('combo:') && agent(form.elements.agentId.value)?.kind!=='codex';
+    if (ownAccount || form.elements.route.selectedOptions[0]?.disabled) form.elements.route.value = 'direct';
   }
   for (const field of $$('[data-tool-requirement], [data-tool-requirement-help]', form)) field.hidden = fields.hidden || form.elements.intent?.value === 'ask';
   const picker = $('[data-context-picker]', form);
@@ -342,7 +352,7 @@ function syncRoutingFields(form) {
     isolation.querySelector('input').disabled = isolation.hidden;
   }
   const modelField = $('[data-model-field]', form);
-  if (modelField) modelField.hidden = form.elements.route.value === 'direct';
+  if (modelField) modelField.hidden = form.elements.route.value === 'direct' || form.elements.route.value.startsWith('combo:');
 }
 
 function openDialog(title, content, wide = false) {
@@ -380,7 +390,7 @@ function taskForm({ agentId, projectId = state.projects.find(p => p.available)?.
     <label ${ask ? 'hidden' : ''}>AI access mode<select name="mode"><option value="review">Review — analysis without file edits</option><option value="edit">Edit — allow changes in the project</option></select><small>Applies to CLI agents. Built-in checks always read only.</small></label>
     ${!routine && !ask ? '<label class="checkbox-label" data-isolation-field hidden><input type="checkbox" name="isolated">Run in an isolated Git worktree<small>Starts from committed HEAD. Noncommitted and ignored files are excluded. Review and apply changes separately.</small></label>' : ''}
     <label class="checkbox-label" data-tool-requirement ${ask ? 'hidden' : ''}><input type="checkbox" name="requireTools" ${requireTools ? 'checked' : ''}>Require recorded tool activity</label><p class="route-form-help" data-tool-requirement-help>Fail this AI run if it responds without using tools. This does not verify report accuracy.</p>
-    ${routingFields(routing)}
+    ${routingFields(routing,!routine)}
     ${parent ? `<div class="form-note">${icon('link')}Follow-up to ${taskName(parent)}: ${e(parent.title)}<input type="hidden" name="parentId" value="${e(parentId)}"></div>` : ''}
     ${!routine && state.tasks.length ? `<label>Depends on <span class="optional">optional</span><select name="dependsOnId"><option value="">No dependency</option>${options(state.tasks.map(t => ({ id: t.id, name: `${taskName(t)} · ${t.title}` })), '')}</select></label>` : ''}
     <div class="form-note">${icon('shield')} ${routine ? 'Local checks run on schedule. AI routines create a task for your approval each time.' : 'AI runs require your approval. CLI defaults use your CLI account; saved connections use their displayed gateway. Antigravity runs in its native plan/edit mode and uses its own tool settings.'}</div>
@@ -425,6 +435,7 @@ function renderDetail() {
     ${t.deliveryId ? `<div class="form-note">${icon('shield')}Managed by a client delivery. Use delivery controls to restart or change scope. <a href="#deliveries" data-action="close-dialog">Open deliveries</a></div>` : ''}
     ${!isNative(a) && t.intent !== 'ask' ? `<div class="task-scheduling"><label class="checkbox-label"><input type="checkbox" name="taskRequireTools" data-task-id="${t.id}" ${t.requireTools ? 'checked' : ''} ${t.deliveryId || !['queued', 'done', 'failed', 'cancelled'].includes(t.status) || t.stopping ? 'disabled' : ''}>Require tool activity for this task’s next run</label>${t.runs ? `<span>${t.toolActivityCount == null ? 'Tool activity was not recorded for this run' : `${t.toolActivityCount} recorded tool actions`}</span>` : ''}</div>` : ''}
     ${['omniroute','openrouter','compatible'].includes((t.routeSnapshot || t.routing)?.provider) ? `<div class="task-route">${icon('link')}${e((t.routeSnapshot || t.routing).name || (t.routeSnapshot || t.routing).provider)} <code>${e((t.routeSnapshot || t.routing).model)}</code><span>${e(t.routeSnapshot?.baseUrl || t.routing?.baseUrl || state.routing.baseUrl)}</span></div>` : ''}
+    ${t.routeSnapshot?.comboId ? `<div class="form-note">Combo · ${e(t.routeSnapshot.strategy)}. Requests may reach each listed destination.<ul>${t.routeSnapshot.targets.map(p=>`<li>${e(p.baseUrl)} · ${e(p.model)}</li>`).join('')}</ul></div>`:''}
     ${t.adapterSnapshot ? `<details class="panel project-card"><summary>Approved custom executable & permissions</summary><p>This executable uses its own tools and account. Review mode is an instruction and configured CLI mode, not an Ultharness filesystem sandbox. ${t.adapterSnapshot.input === 'argument' ? 'Prompt text is passed as an argument and may be visible in process listings.' : 'The prompt is delivered on stdin.'}</p><code>${e(t.adapterSnapshot.command)}</code><pre class="report-output">${e(JSON.stringify(t.mode === 'edit' ? t.adapterSnapshot.editArgs : t.adapterSnapshot.reviewArgs,null,2))}</pre><p>Output: ${e(t.adapterSnapshot.output)} · Environment references: ${e(Object.values(t.adapterSnapshot.environment).join(', ') || 'None')}</p></details>` : ''}
     ${isolatedTaskPanel(t)}
     ${t.handoffId ? `<p class="form-note">Continued from <button class="text-button" data-task="${e(t.handoffId)}">${e(state.tasks.find(item=>item.id === t.handoffId)?.title || 'previous task')}</button></p>` : ''}
@@ -454,6 +465,11 @@ document.addEventListener('click', async event => {
   if (!trigger || trigger.disabled) return;
   const action = trigger.dataset.action; const id = trigger.dataset.id;
   try {
+    if (action.startsWith('gw-')) {
+      event.preventDefault();
+      if (trigger.tagName==='BUTTON') trigger.disabled=true;
+      return await gateway.click(trigger);
+    }
     if (action === 'toggle-menu') { mobileMenuOpen = !mobileMenuOpen; render(); (mobileMenuOpen ? $('.nav-item.selected') : $('.mobile-menu-toggle'))?.focus(); return; }
     if (action === 'open-search') return openSearch();
     if (action === 'search-navigate') { closeDialog(); mobileMenuOpen = false; navigate(trigger.dataset.view); return; }
@@ -604,6 +620,7 @@ document.addEventListener('click', async event => {
   finally { if (trigger.isConnected) trigger.disabled = false; }
 });
 document.addEventListener('input', event => {
+  gateway.input(event.target);
   const preview = event.target.form?.querySelector('[data-prompt-preview]');
   if (preview?.innerHTML) preview.replaceChildren();
   if (event.target.id === 'context-filter') renderContextEntries(event.target.form);
@@ -671,6 +688,7 @@ document.addEventListener('change', async event => {
 });
 document.addEventListener('submit', async event => {
   const form = event.target;
+  if (form.id==='gw-form') { event.preventDefault(); return gateway.submit(form); }
   if (form.id === 'aim-launch-form') {
     event.preventDefault();
     missionDraft = form.elements.aim.value;
@@ -918,7 +936,7 @@ function usageBreakdown() {
   return `<h2 class="usage-heading">By agent · highest usage first</h2><div class="project-grid">${rows.map(({name,u})=>`<section class="panel project-card"><h3>${e(name)}</h3><strong>${(u.input+u.output).toLocaleString()} tokens</strong><p>${u.reported}/${u.runs} runs with token data</p></section>`).join('')}</div><h2 class="usage-heading">Most expensive tasks & mission steps</h2>${steps.map(({t,u})=>`<section class="panel project-card"><button class="text-button" data-task="${t.id}">${e(t.title)}</button><p>${e(agent(t.agentId)?.name)}${t.deliveryPhase ? ' · '+e(t.deliveryPhase) : ''} · ${(u.input+u.output).toLocaleString()} reported tokens · ${u.reported}/${u.runs} runs reported${t.tokenBudget ? ' · budget '+t.tokenBudget.toLocaleString() : ''}</p></section>`).join('') || '<p>No AI tasks yet.</p>'}`;
 }
 function usagePage() {
-  return `${heading('MODEL USAGE', 'Token usage', 'Reported usage across questions, tasks and delivery missions, including previous attempts.', button('Quick Ask', 'new-ask', 'spark', 'primary'))}<section class="panel">${usageSummary(state.tasks)}</section>${dailyBudgetPanel()}${usageBreakdown()}<h2 class="usage-heading">By project</h2><div class="project-grid">${state.projects.map(p => `<article class="panel project-card"><h3>${e(p.name)}</h3>${usageSummary(state.tasks.filter(t => t.projectId === p.id), true)}</article>`).join('')}</div><h2 class="usage-heading">By mission</h2><div class="project-grid">${state.deliveries.map(d => `<article class="panel project-card"><h3>${e(d.title)}</h3>${missionBudgetSummary(d)}${usageSummary(state.tasks.filter(t => t.deliveryId === d.id), true)}</article>`).join('') || '<p>No missions yet.</p>'}</div><h2 class="usage-heading">By task</h2>${state.tasks.filter(t => ['codex','claude','antigravity','custom'].includes(agent(t.agentId)?.kind)).map(t => `<section class="panel project-card"><button class="text-button" data-task="${t.id}">${e(t.title)}</button>${usageSummary([t], true)}</section>`).join('') || '<p>No AI tasks yet.</p>'}`;
+  return `${heading('MODEL USAGE', 'Token usage', 'Reported usage across questions, tasks and delivery missions, including previous attempts.', button('Quick Ask', 'new-ask', 'spark', 'primary'))}<section class="panel">${usageSummary(state.tasks)}</section>${dailyBudgetPanel()}${gateway.section('usage')}${usageBreakdown()}<h2 class="usage-heading">By project</h2><div class="project-grid">${state.projects.map(p => `<article class="panel project-card"><h3>${e(p.name)}</h3>${usageSummary(state.tasks.filter(t => t.projectId === p.id), true)}</article>`).join('')}</div><h2 class="usage-heading">By mission</h2><div class="project-grid">${state.deliveries.map(d => `<article class="panel project-card"><h3>${e(d.title)}</h3>${missionBudgetSummary(d)}${usageSummary(state.tasks.filter(t => t.deliveryId === d.id), true)}</article>`).join('') || '<p>No missions yet.</p>'}</div><h2 class="usage-heading">By task</h2>${state.tasks.filter(t => ['codex','claude','antigravity','custom'].includes(agent(t.agentId)?.kind)).map(t => `<section class="panel project-card"><button class="text-button" data-task="${t.id}">${e(t.title)}</button>${usageSummary([t], true)}</section>`).join('') || '<p>No AI tasks yet.</p>'}`;
 }
 async function showCheckpoint(checkpointId) {
   const checkpoint = state.checkpoints.find(c => c.id === checkpointId);
@@ -999,7 +1017,7 @@ function integrationsPage() {
   const locked = state.routing.locked;
   return `${heading('YOUR TOOLS, CONNECTED','Apps & gateways','Use installed coding apps, save multiple model endpoints, and choose the right connection for each task.', locked ? '' : button('Import JSON','integration-import','file','subtle'))}
     <section class="panel project-card"><h2>Set up a connection</h2><p>Choose a signed-in CLI, a model gateway, or your own installed agent.</p><button class="button primary" data-action="setup-guide">Open setup guide</button></section>
-    ${connectionDiagnostics()}${adapterHub()}${locked ? '<div class="info-strip">OmniRoute-only mode is enabled. To use other apps or gateways, set ULTHARNESS_OMNIROUTE_ONLY=0 in the backend environment and restart. The existing lock has not been changed.</div>':''}
+    ${gateway.section('integrations')}${connectionDiagnostics()}${adapterHub()}${locked ? '<div class="info-strip">OmniRoute-only mode is enabled. To use other apps or gateways, set ULTHARNESS_OMNIROUTE_ONLY=0 in the backend environment and restart. The existing lock has not been changed.</div>':''}
     <section class="section"><div class="section-title"><div><h2>Coding applications</h2><p>Installation is detected on this machine. Sign in within each app before using it.</p></div></div><div class="integration-grid app-grid">${(state.installedApps || []).map(app=>{
       const a = agent(app.agentId);
       return `<article class="panel integration-card"><div class="integration-card-top"><span class="integration-mark">${icon(app.id === 'antigravity' ? 'spark' : 'terminal')}</span><span class="badge ${app.installed ? 'done':'queued'}">${app.installed ? 'Installed':'Not found'}</span></div><h3>${e(app.name)}</h3><p>${e(app.description)}</p><code>${e(app.command)}</code><div class="integration-card-actions">${a ? `<button class="button subtle" data-action="agent-task" data-id="${a.id}" ${!app.installed || !a.enabled || locked ? 'disabled':''}>Use in task</button><button class="text-button" data-action="agent-toggle" data-id="${a.id}" ${locked ? 'disabled':''}>${a.enabled ? 'Pause':'Enable'}</button>` : '<span class="integration-manual">Interactive setup only</span>'}<a class="text-link" target="_blank" rel="noopener noreferrer" href="${e(app.docs)}">Setup guide ${icon('link')}</a></div></article>`;
