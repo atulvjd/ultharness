@@ -5,9 +5,11 @@ import WebKit
 import UserNotifications
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, UNUserNotificationCenterDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, UNUserNotificationCenterDelegate, WKScriptMessageHandler {
     private let gatewayControl = UUID().uuidString + UUID().uuidString
     private let desktopToken = UUID().uuidString + UUID().uuidString
+    private var editorDirty = false
+    private var terminalActive = false
     private var checkingUpdates = false
     private let keychainService = "local.ultharness.gateway"
     private var window: NSWindow!
@@ -50,11 +52,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             }
             let configuration = WKWebViewConfiguration()
             configuration.userContentController.add(self, name: "gatewayCredential")
+            configuration.userContentController.add(self, name: "editorDirty")
+            configuration.userContentController.add(self, name: "terminalActive")
             webView = WKWebView(frame: .zero, configuration: configuration)
             webView.navigationDelegate = self
             webView.uiDelegate = self
             webView.underPageBackgroundColor = NSColor(calibratedRed: 0.067, green: 0.09, blue: 0.15, alpha: 1)
             window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1380, height: 900), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            window.delegate = self
             window.title = "Ultharness"
             window.minSize = NSSize(width: 760, height: 540)
             window.backgroundColor = NSColor(calibratedRed: 0.067, green: 0.09, blue: 0.15, alpha: 1)
@@ -159,10 +164,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "gatewayCredential", message.frameInfo.isMainFrame,
+        guard message.frameInfo.isMainFrame,
               let baseURL, let url = message.frameInfo.request.url,
-              url.scheme == baseURL.scheme, url.host == baseURL.host, url.port == baseURL.port,
-              let id = message.body as? String else { return }
+              url.scheme == baseURL.scheme, url.host == baseURL.host, url.port == baseURL.port else { return }
+        if message.name == "terminalActive", let active = message.body as? Bool {
+            terminalActive = active
+            return
+        }
+        if message.name == "editorDirty", let dirty = message.body as? Bool {
+            editorDirty = dirty
+            window.isDocumentEdited = dirty
+            return
+        }
+        guard message.name == "gatewayCredential", let id = message.body as? String else { return }
         Task {
             do {
                 let state = try await workspaceGateways()
@@ -275,6 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         fileMenu.addItem(item("Quick Ask…", #selector(newAsk), "n"))
         fileMenu.addItem(item("New Build Mission…", #selector(newBuild)))
         fileMenu.addItem(.separator())
+        fileMenu.addItem(item("Save Active File", #selector(saveActiveFile), "s"))
         fileMenu.addItem(item("Connect Project Folder…", #selector(connectFolder), "o"))
         fileMenu.addItem(item("Open App Data Folder", #selector(openData)))
         fileMenu.addItem(item("Open Desktop Log", #selector(openLog)))
@@ -289,6 +304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         viewMenu.addItem(item("Tasks", #selector(showTasks), "2"))
         viewMenu.addItem(item("Apps & Gateways", #selector(showIntegrations), "3"))
         viewMenu.addItem(item("Token Usage", #selector(showUsage), "4"))
+        viewMenu.addItem(item("Projects", #selector(showProjects), "5"))
         viewMenu.addItem(.separator())
         viewMenu.addItem(item("Reload Workspace", #selector(reload), "r"))
         viewItem.submenu = viewMenu; bar.addItem(viewItem)
@@ -465,13 +481,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
     @objc private func about() { NSApp.orderFrontStandardAboutPanel(nil) }
     @objc private func quit() { NSApp.terminate(nil) }
-    @objc private func reload() { webView.reload() }
-    private func navigate(_ section: String) {
-        guard let base = baseURL else { return }
-        var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
-        components?.fragment = section
-        if let url = components?.url { webView.load(URLRequest(url: url)) }
+    @objc private func saveActiveFile() {
+        webView.evaluateJavaScript("window.dispatchEvent(new Event('ultharness-save'))", completionHandler: nil)
     }
+    private func confirmDiscard() -> Bool {
+        guard editorDirty || terminalActive else { return true }
+        let alert = NSAlert()
+        alert.messageText = terminalActive ? "End active terminals?" : "Discard unsaved file edits?"
+        alert.informativeText = (terminalActive ? "Running shells and commands will stop. " : "") + (editorDirty ? "Unsaved edits will be lost. Return to Projects to save them." : "")
+        alert.addButton(withTitle: "Keep Editing")
+        alert.addButton(withTitle: terminalActive ? (editorDirty ? "End and Discard" : "End Terminals") : "Discard Changes")
+        guard alert.runModal() == .alertSecondButtonReturn else { return false }
+        terminalActive = false
+        editorDirty = false
+        window.isDocumentEdited = false
+        return true
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        confirmDiscard() ? .terminateNow : .terminateCancel
+    }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { confirmDiscard() }
+    @objc private func reload() {
+        let endSessions = terminalActive
+        guard confirmDiscard() else { return }
+        if !endSessions { webView.reload(); return }
+        webView.evaluateJavaScript("fetch('/api/editor/end-terminals',{method:'POST',headers:{'X-Ultharness-Control':window.ultharnessGatewayControl}}).then(()=>location.reload()); void 0", completionHandler: nil)
+    }
+    private func navigate(_ section: String) {
+        webView.evaluateJavaScript("location.hash = '\(section)'", completionHandler: nil)
+    }
+    @objc private func showProjects() { navigate("projects") }
     @objc private func showOverview() { navigate("overview") }
     @objc private func showTasks() { navigate("tasks") }
     @objc private func showIntegrations() { navigate("integrations") }
