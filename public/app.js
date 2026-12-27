@@ -1133,7 +1133,10 @@ function taskPayload(form) {
 }
 function promptMarkup(result) {
   const route = result.routing || {};
-  return `<div class="approval-box"><p><strong>${e(result.agent)}</strong> · ${e(route.baseUrl || 'CLI account')}${route.model ? ' · ' + e(route.model) : ''}</p><p>${e(result.projectPath)}${result.isolated ? ' · isolated worktree'+(result.base ? ' from '+e(result.base.slice(0,12)) : ' from committed HEAD') : ''} · ${result.prompt.length.toLocaleString()} characters</p><p>Initial Ultharness prompt. The CLI may add its own instructions and read files during the run.</p><pre class="report-output">${e(result.prompt)}</pre></div>`;
+  return `<div class="approval-box"><p><strong>${e(result.agent)}</strong> · ${e(route.baseUrl || 'CLI account')}${route.model ? ' · ' + e(route.model) : ''}</p><p>${e(result.projectPath)}${result.isolated ? ' · isolated worktree'+(result.base ? ' from '+e(result.base.slice(0,12)) : ' from committed HEAD') : ''} · ${result.prompt.length.toLocaleString()} characters</p><p>About ${result.estimatedInput} input tokens (4 characters per token). Task allowance ${result.budget??'unset'} · remaining ${result.remaining??'uncapped'} · workspace today ${result.daily??'uncapped'} remaining.</p>
+    <p>${result.mode==='edit'?'Edits requested':'Review only'} · Memory ${result.memory?'included':'off'} · Parent report ${result.parent?'included':'none'} · Files ${e(result.contextPaths?.join(', ')||'automatic')}</p>
+    <p>Route ${e(route.provider||'CLI')} · Fallback options ${e(route.targets?.map(t=>[t.name,t.model].filter(Boolean).join(' / ')).join(', ')||'unknown or none')}</p>
+    <p>Initial prompt only. CLI tools, extra reads, output limits and pricing depend on the agent. Reported usage can lag and exceed allowances. Review the prompt and adjust context before submitting.</p><pre class="report-output">${e(result.prompt)}</pre></div>`;
 }
 function connectionGuide(selectedId) {
   const selected = agent(selectedId);

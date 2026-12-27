@@ -438,7 +438,10 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     const a = getAgent(task.agentId);
     if (native(a.kind)) return { local: true };
     const remaining = task.tokenBudget ? Math.max(0, task.tokenBudget - taskTokens(task)) : null;
-    return { prompt: buildPrompt(task, a, remaining), agent: a.name, isolated:task.isolated, base:task.workspaceBase?.head, projectPath: task.worktree?.path || getProject(task.projectId).path, routing: task.routeSnapshot || (task.routing?.provider !== 'direct' ? { ...task.routing, baseUrl: task.routing.baseUrl || state.routing.baseUrl } : task.routing) };
+    const prompt=buildPrompt(task,a,remaining);
+    return { prompt, estimatedInput:Math.ceil(prompt.length/4), mode:task.mode, contextPaths:task.contextPaths,
+      memory:!!task.memorySnapshot,parent:!!(task.parentReportSnapshot??parentReport(task.parentId)),
+      budget:task.tokenBudget,remaining,daily:state.dailyTokenBudget?Math.max(0,state.dailyTokenBudget-todayUsage().tokens):null, agent: a.name, isolated:task.isolated, base:task.workspaceBase?.head, projectPath: task.worktree?.path || getProject(task.projectId).path, routing: task.routeSnapshot || (task.routing?.provider !== 'direct' ? { ...task.routing, baseUrl: task.routing.baseUrl || state.routing.baseUrl } : task.routing) };
   }
   function launch(task) {
     const agent = getAgent(task.agentId);
