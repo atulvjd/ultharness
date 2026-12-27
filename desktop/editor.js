@@ -2,7 +2,7 @@ import { startScreen } from './start-screen.js';
 import { layout } from './workbench.js';
 import { agentPanel } from './agent-panel.js';
 import { runnerFor, terminalDock, projectTools } from './tools.js';
-import { linter } from '@codemirror/lint';
+import { linter,setDiagnostics } from '@codemirror/lint';
 import { gotoLine } from '@codemirror/search';
 import { MergeView } from '@codemirror/merge';
 import { basicSetup } from 'codemirror';
@@ -130,11 +130,40 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
       view.focus();
     }
     const typed=f=>f && ['TypeScript','JavaScript'].includes(f.language);
+    let revision=0,analysisTimer,busy=false;
+    function analyzeSoon(){
+      revision++;
+      clearTimeout(analysisTimer);
+      analysisTimer=setTimeout(refreshTypes,350);
+    }
+    async function refreshTypes(){
+      if(busy||!root.isConnected||document.hidden)return;
+      busy=true;
+      const epoch=revision;
+      try{
+        for(const f of [s.active,s.active===s.left?s.right:s.left]){
+          if(!typed(f)||epoch!==revision)continue;
+          const result=await codeInfo(f,'inspect');
+          if(epoch!==revision||!s.files.includes(f))break;
+          f.analysis=f.view.state.doc.length>300000?'Partial analysis (size)':result?.status||'Worker unavailable';
+          const errors=result?.diagnostics||checkSyntax(f.view);
+          if(JSON.stringify(errors)!==JSON.stringify(f.diagnostics)){
+            f.diagnostics=errors;
+            f.view.dispatch(setDiagnostics(f.view.state,errors));
+          }
+          if(s.active===f){outline();update();}
+        }
+      }finally{busy=false;if(revision!==epoch)analyzeSoon();}
+    }
+    setInterval(refreshTypes,2500);
     async function codeInfo(f,kind,position=0){
       const doc=f.view.state.doc;
       if(doc.length>300000)return null;
       try {
-        const {value}=await ask('language',{path:f.path,kind,position,content:doc.toString()});
+        const epoch=revision;
+        const buffers=Object.fromEntries(s.files.filter(t=>t!==f&&typed(t)&&t.dirty).map(t=>[t.path,t.view.state.doc.toString()]));
+        const {value}=await ask('language',{path:f.path,kind,position,buffers,content:doc.toString()});
+        if(epoch!==revision)return null;
         if(s.files.includes(f)&&doc===f.view.state.doc)return value;
       } catch { /* Parsing stays available while the worker restarts. */ }
       return null;
@@ -171,14 +200,6 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
           const options=await codeInfo(f,'complete',ctx.pos);
           return options?.length&&!ctx.aborted?{from:word.from,options}:null;
         }]}),
-        linter(async view=>{
-          const doc=view.state.doc;
-          const errors=await codeInfo(f,'diagnostics');
-          if(view.state.doc!==doc)return [];
-          f.diagnostics=errors||checkSyntax(view);
-          if(f===s.active)outline();
-          return f.diagnostics;
-        },{delay:420})
       ];
     }
     function outline(){
@@ -194,7 +215,7 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
           symbols.push(doc.lineAt(node.from));
       }});
       s.active.issues=issues.length;
-      badge.textContent=issues.length?issues.length+(issues.length===1?' issue':' issues'):'0 issues';
+      badge.textContent=issues.length?issues.length+(issues.length===1?' issue':' issues'):(typed(s.active)&&s.active.analysis!=='Ready'?'Outline':'0 issues');
       badge.parentElement.classList.toggle('has-issues',issues.length>0);
       if(s.mode!=='outline')return;
       const rows=(lines,error)=>lines.map(l=>`<button data-jump="${l.number}" title="${e(l.text.trim().slice(0,300))}" class="${error?'bad':''}"><b>${l.number}</b><span>${e(l.text.trim().slice(0,140)||'Incomplete syntax')}</span></button>`).join('');
@@ -228,7 +249,7 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
       find('[data-tool=compare]').disabled=!f;
       find('[data-tool=select-file]').disabled=!f;
       find('.ide-save-state').textContent=f?state:'';
-      find('.ide-lang').textContent=f?'UTF-8   ·   '+f.language:'';
+      find('.ide-lang').textContent=f?f.language+(typed(f)?' · '+(f.analysis||'Initializing'):''):'';
       find('.ide-save-state').classList.toggle('modified',!!f?.dirty);
       const crumbs=find('.ide-crumb span');
       if(crumbs.title!==(f?.path||'')){
@@ -250,7 +271,7 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
     }
     function focusFile(f){
       if(f&&!f.fresh)recent=[f.path,...recent.filter(x=>x!==f.path)].slice(0,3);
-      s.active=f; s.folder=parent(f?.path||'');
+      analyzeSoon();s.active=f; s.folder=parent(f?.path||'');
       update();drawList();outline();
       canvas.classList.toggle('focused',s.left===f);
       second.classList.toggle('focused',s.right===f);
@@ -304,6 +325,8 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
           keymap.of([indentWithTab,{key:'Mod-s',run:()=>{save();return true;}}]),
           EditorView.updateListener.of(change=>{
             if (change.docChanged) {
+              for(const t of s.files)if(typed(t))t.analysis='Analyzing';
+              analyzeSoon();
               f.diagnostics=null;
               const before=f.dirty;
               f.dirty=f.fresh || !change.state.doc.eq(f.saved);
