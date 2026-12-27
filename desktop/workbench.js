@@ -11,6 +11,7 @@ export function layout(project,e,icon) {
       ${button('commands','All commands · ⇧⌘P','command')}
     </div>
     <div class="ide-actions">
+      <button class="ide-button" data-tool="recover">Recovery</button>
       <div class="ide-file-actions">${button('run','Run file · ⌃R','play')}${button('debug','Debug file','bug')}</div>
       ${button('terminal','Toggle terminal · ⌃`','terminal')}
       <span data-slot="notification"></span>

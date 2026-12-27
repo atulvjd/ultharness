@@ -1,3 +1,4 @@
+import { recovery } from './recovery.js';
 import { startScreen } from './start-screen.js';
 import { layout } from './workbench.js';
 import { agentPanel } from './agent-panel.js';
@@ -270,6 +271,7 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
       });
     }
     function focusFile(f){
+      s.recovery?.schedule();
       if(f&&!f.fresh)recent=[f.path,...recent.filter(x=>x!==f.path)].slice(0,3);
       analyzeSoon();s.active=f; s.folder=parent(f?.path||'');
       update();drawList();outline();
@@ -304,7 +306,8 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
       else return toast('Open a second file to split the editor.');
       drawPanes();focusFile(s.left);s.left.view.focus();
     }
-    async function open(path,replace,fresh=false) {
+    async function open(path,replace,fresh=false,draft=null) {
+      if(!draft&&s.recovery.held(path)){await s.recovery.show();return;}
       const existing = s.files.find(f=>f.path===path);
       if (existing && !replace) return activate(existing);
       if (replace?.saving) return;
@@ -324,7 +327,9 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
           EditorState.readOnly.of(f.readOnly),EditorView.editable.of(!f.readOnly),EditorView.contentAttributes.of({'aria-label':path,'spellcheck':'false','autocorrect':'off','autocapitalize':'off'}),
           keymap.of([indentWithTab,{key:'Mod-s',run:()=>{save();return true;}}]),
           EditorView.updateListener.of(change=>{
+            if(change.selectionSet)s.recovery.schedule();
             if (change.docChanged) {
+              f.modified=Date.now();s.recovery.schedule();
               for(const t of s.files)if(typed(t))t.analysis='Analyzing';
               analyzeSoon();
               f.diagnostics=null;
@@ -345,7 +350,18 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
           replace.view.destroy();
         }
         else s.files.push(f);
+        if(draft){
+          if(draft.dirty){
+            f.version=draft.version;
+            f.view.dispatch({changes:{from:0,to:f.saved.length,insert:draft.text}});
+            f.modified=draft.modified;
+          }
+          const clamp=n=>Math.min(n||0,f.view.state.doc.length);
+          f.view.dispatch({selection:{anchor:clamp(draft.anchor),head:clamp(draft.head)}});
+        }
         activate(f);
+        if(draft)requestAnimationFrame(()=>{f.view.scrollDOM.scrollTop=draft.scroll||0;});
+        return true;
       } catch(err) { toast(err.message,true); }
     }
     async function save(f=s.active) {
@@ -358,7 +374,7 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
         f.version=data.version; f.saved=doc; f.dirty=!doc.eq(f.view.state.doc);
         const mark=tabs.children[s.files.indexOf(f)]?.querySelector('.code-mark');
         if (mark) mark.textContent=f.dirty?'●':'';
-        notify();
+        notify();s.recovery.schedule();
         drawList(); if(s.mode==='git')tools.refreshGit();
         toast('Saved '+f.path);
       } catch(err) { toast(err.message,true); }
@@ -503,6 +519,7 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
       const trigger=event.target.closest('[data-edit],[data-tool],[data-jump]');
       if(!trigger)return;
       const {edit,tool,path,index,jump:line}=trigger.dataset;
+      if(tool==='recover')return void s.recovery.show();
       if(tool)return void action(tool);
       if(line)return jump(+line);
       if(edit==='new')newItem(false);
@@ -533,9 +550,12 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
         if(!s.left)drawPanes();
       }
       agent.refresh();s.left?.view.requestMeasure();s.right?.view.requestMeasure();};
+    s.recovery=recovery({s,ask,open,activate,compare,openDialog,closeDialog,toast,e,find});
     panel('tree');activate(null);refreshFiles();
     return s;
   }
+  const persist=()=>{for(const s of sessions.values())s.recovery.flush();};
+  setInterval(persist,5000);window.addEventListener('pagehide',persist);
   const visible=()=>current?.root.isConnected&&!document.querySelector('dialog[open]');
   window.addEventListener('ultharness-save',()=>{if(visible())current.shortcut('save');});
   window.addEventListener('keydown',ev=>{
@@ -551,7 +571,7 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
     if (!sessions.has(id)) sessions.set(id,workspace(project));
     current=sessions.get(id);
     host.replaceChildren(current.root);
-    current.refresh();
+    current.refresh();current.recovery.start();
   }
   return {mount,dirty:id=>dirty(id)||[...sessions.values()].some(s=>(!id||s.project.id===id)&&s.running)};
 }

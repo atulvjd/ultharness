@@ -1,3 +1,5 @@
+import { drafts } from './recovery.mjs';
+import { chmodSync } from 'node:fs';
 import {languageTools} from './language.mjs';
 import { ideAction } from './ide.mjs';
 import { terminals } from './terminal.mjs';
@@ -34,6 +36,7 @@ const bytes = n => `${(Number(n) / 1024 ** 3).toFixed(1)} GB`;
 export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(HERE, '.ultharness'), root = process.env.ULTHARNESS_ROOT || HERE, tickMs = 15000, desktopToken = '', gatewayControl = '' } = {}) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(dataDir, 'workspace.sqlite'));
+  chmodSync(path.join(dataDir,'workspace.sqlite'),0o600);
   db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, body TEXT NOT NULL)');
   const saved = db.prepare('SELECT body FROM state WHERE id=1').get();
   const state = saved ? JSON.parse(saved.body) : {
@@ -789,9 +792,10 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           if (!expected.length || presented.length !== expected.length || !timingSafeEqual(presented, expected)) throw fail('Open the macOS app to use this feature.',403);
           if (parts[1] === 'gateway') return json(await gateway.manage(parts[2],await readBody(req)));
           if (parts[2]==='end-terminals') { terminalPool.close(); return json({ok:true}); }
-          const input = await readBody(req, ['save','create','language'].includes(parts[2]) ? 7*1024*1024 : 300000);
+          const input = await readBody(req, ['save','create','language','draft-save'].includes(parts[2]) ? 7*1024*1024 : 300000);
           const project = getProject(input.projectId);
           if (project.path !== input.root) throw fail('The project folder changed. Reopen the project.',409);
+          if (parts[2]?.startsWith('draft-')) return json(drafts(db,project,parts[2],input));
           if (parts[2]==='language') return json(await languagePool.perform(project.path,input));
           if (parts[2]?.startsWith('term-')) return json(await terminalPool.perform(project,parts[2],input));
           return json(await ideAction(project.path,parts[2],input));

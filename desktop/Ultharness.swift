@@ -487,10 +487,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private func confirmDiscard() -> Bool {
         guard editorDirty || terminalActive else { return true }
         let alert = NSAlert()
-        alert.messageText = terminalActive ? "End active terminals?" : "Discard unsaved file edits?"
-        alert.informativeText = (terminalActive ? "Running shells and commands will stop. " : "") + (editorDirty ? "Unsaved edits will be lost. Return to Projects to save them." : "")
+        alert.messageText = terminalActive ? "End active terminals?" : "Leave without saving files?"
+        alert.informativeText = (terminalActive ? "Running shells and commands will stop. " : "") + (editorDirty ? "Local recovery may retain drafts. Recent or sensitive edits may be lost. Save files before leaving." : "")
         alert.addButton(withTitle: "Keep Editing")
-        alert.addButton(withTitle: terminalActive ? (editorDirty ? "End and Discard" : "End Terminals") : "Discard Changes")
+        alert.addButton(withTitle: terminalActive ? (editorDirty ? "End and Leave" : "End Terminals") : "Leave Without Saving")
         guard alert.runModal() == .alertSecondButtonReturn else { return false }
         terminalActive = false
         editorDirty = false
