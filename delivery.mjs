@@ -318,7 +318,11 @@ export function createDeliveryManager({ state, getProject, getAgent, prepareTask
   function report(delivery) {
     return `# ${delivery.title}\n\nClient: ${delivery.client || 'Not named'}\nStatus: ${delivery.status}\n\n${scope(delivery)}\n\n## Review history\n${delivery.attempts.map(a => `### ${a.at} — ${a.verdict}\n${a.summary}\n${a.criteria.map(c => `- ${c.id}: ${c.status} — ${c.evidence}`).join('\n')}`).join('\n\n') || 'No review yet.'}\n\n## Task evidence\n${delivery.taskIds.map(taskId => `${artifactFor(taskId)}`).join('\n\n---\n\n')}\n\n${delivery.acceptedAt ? `Accepted by the workspace owner: ${delivery.acceptedAt}` : 'Awaiting owner acceptance. AI review is an assessment, not a guarantee.'}\n`;
   }
-  for (const delivery of state.deliveries) if (liveStates.includes(delivery.status)) { delivery.status = 'blocked'; delivery.error = 'Server restarted during delivery. Review the evidence and approve a new attempt.'; }
+  for (const delivery of state.deliveries) if (liveStates.includes(delivery.status)) {
+    const interrupted=state.tasks.find(t=>t.id===delivery.currentTaskId && t.deliveryId===delivery.id);
+    if(delivery.runPolicy==='persistent' && delivery.approval && Date.parse(delivery.deadlineAt)>Date.now() &&
+       interrupted?.status==='failed' && /^Server (stopped during|restarted before)/.test(interrupted.error)) continue;
+    delivery.status = 'blocked'; delivery.error = 'Server restarted during delivery. Review the evidence and approve a new attempt.'; }
   return { find, create, mission, approve, advance, pause, accept, reject, report, block };
 }
 
