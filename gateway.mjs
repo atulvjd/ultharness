@@ -231,7 +231,7 @@ export function createGateway({ db, profiles, keyFor, broadcast, locked, readBod
       save();
       let wait=0;
       for (const t of targets) {
-        if(wait>5000)break;
+        if(controller.signal.aborted||wait>5000)break;
         if(wait)await delay(wait,null,{signal:controller.signal});
         wait=0;
         if (controller.signal.aborted || lookup() !== key || comboById(combo.id) !== combo || !allowed(combo)) break;
@@ -240,48 +240,48 @@ export function createGateway({ db, profiles, keyFor, broadcast, locked, readBod
         row.attempts.push(attempt);
         const start = Date.now();
         try {
-        if (!p || ['localhost','127.0.0.1','[::1]'].includes(new URL(t.baseUrl).hostname) && Number(new URL(t.baseUrl).port) === data.port) {
-          attempt.reason = 'Check endpoint'; continue;
-        }
-        const apiKey = keyFor(p);
-        if (!apiKey && (locked || p.provider === 'openrouter' || p.credentialEnv)) { attempt.reason = 'Missing credential'; continue; }
-        const headers = {'Content-Type':'application/json'};
-        if (path === '/v1/messages') {
-          headers['anthropic-version'] = req.headers['anthropic-version'] || '2023-06-01';
-          if (apiKey) headers['x-api-key'] = apiKey;
-        } else if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
-        let upstream;
-        try {
-          broadcast();
-          upstream = await fetch(t.baseUrl + path.slice(3), {method:'POST', headers, redirect:'error',
-            signal:AbortSignal.any([controller.signal,AbortSignal.timeout(300000)]), body:JSON.stringify({...body,model:t.model})});
-        } catch {
-          attempt.ms = Date.now() - start;
-          attempt.reason = controller.signal.aborted?'Cancelled':'Connection failed';
-          wait=100+Math.random()*100;
-          continue;
-        }
-        attempt.ms = Date.now() - start;
-        attempt.status = upstream.ok ? 200 : upstream.status;
-        if (!upstream.ok) {
-          await upstream.body?.cancel();
-          attempt.reason='HTTP '+upstream.status;
-          if (upstream.status >= 500 || [408,429].includes(upstream.status)) {
-            const hint=upstream.headers.get('retry-after');
-            const retry=hint&&(/^\d+$/.test(hint)?Number(hint)*1000:Date.parse(hint)-Date.now());
-            wait=Math.max(retry||0,Math.min(3000,100*2**(row.attempts.length-1))+Math.random()*100);
+          if (!p || ['localhost','127.0.0.1','[::1]'].includes(new URL(t.baseUrl).hostname) && Number(new URL(t.baseUrl).port) === data.port) {
+            attempt.reason = 'Check endpoint'; continue;
+          }
+          const apiKey = keyFor(p);
+          if (!apiKey && (locked || p.provider === 'openrouter' || p.credentialEnv)) { attempt.reason = 'Missing credential'; continue; }
+          const headers = {'Content-Type':'application/json'};
+          if (path === '/v1/messages') {
+            headers['anthropic-version'] = req.headers['anthropic-version'] || '2023-06-01';
+            if (apiKey) headers['x-api-key'] = apiKey;
+          } else if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
+          let upstream;
+          try {
+            broadcast();
+            upstream = await fetch(t.baseUrl + path.slice(3), {method:'POST', headers, redirect:'error',
+              signal:AbortSignal.any([controller.signal,AbortSignal.timeout(300000)]), body:JSON.stringify({...body,model:t.model})});
+          } catch {
+            attempt.ms = Date.now() - start;
+            attempt.reason = controller.signal.aborted?'Cancelled':'Connection failed';
+            wait=100+Math.random()*100;
             continue;
           }
-          row.status = upstream.status >= 400 ? upstream.status : 502;
-          return reject(row.status,'Upstream rejected the request. Check the protocol, model and credentials.');
-        }
-        const sse = upstream.headers.get('content-type')?.includes('text/event-stream');
-        res.writeHead(200, {'Content-Type':sse ? 'text/event-stream' : 'application/json', 'X-Content-Type-Options':'nosniff'});
-        attempt.stream=sse?"started":"none";
-        await pipeline(meter(upstream.body,row,sse),res);
-        if(sse)attempt.stream='transport complete';
-        row.status = 200;
-        return;
+          attempt.ms = Date.now() - start;
+          attempt.status = upstream.ok ? 200 : upstream.status;
+          if (!upstream.ok) {
+            await upstream.body?.cancel();
+            attempt.reason='HTTP '+upstream.status;
+            if (upstream.status >= 500 || [408,429].includes(upstream.status)) {
+              const hint=upstream.headers.get('retry-after');
+              const retry=hint&&(/^\d+$/.test(hint)?Number(hint)*1000:Date.parse(hint)-Date.now());
+              wait=Math.max(retry||0,Math.min(3000,100*2**(row.attempts.length-1))+Math.random()*100);
+              continue;
+            }
+            row.status = upstream.status >= 400 ? upstream.status : 502;
+            return reject(row.status,'Upstream rejected the request. Check the protocol, model and credentials.');
+          }
+          const sse = upstream.headers.get('content-type')?.includes('text/event-stream');
+          res.writeHead(200, {'Content-Type':sse ? 'text/event-stream' : 'application/json', 'X-Content-Type-Options':'nosniff'});
+          attempt.stream=sse?"started":"none";
+          await pipeline(meter(upstream.body,row,sse),res);
+          if(sse)attempt.stream='transport complete';
+          row.status = 200;
+          return;
         } finally {
           attempt.endedAt=now();
           attempt.durationMs=Date.now()-start;
@@ -296,7 +296,7 @@ export function createGateway({ db, profiles, keyFor, broadcast, locked, readBod
       if (!res.destroyed) reject(row.status,'No available target. Check request logs.');
     } catch (error) {
       if (row) row.status = controller.signal.aborted ? 499 : 502;
-      if (!res.headersSent && !res.destroyed) reject(error.status || 502, error.status ? error.message : 'Gateway request failed.');
+      if (!res.headersSent && !res.destroyed) reject(controller.signal.aborted?499:error.status || 502, controller.signal.aborted?'Request cancelled.':error.status ? error.message : 'Gateway request failed.');
       else res.destroy();
     } finally {
       if (row) {

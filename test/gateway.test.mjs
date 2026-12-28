@@ -179,3 +179,17 @@ test('quota serializes concurrent dispatch and keeps missing usage unknown',asyn
   assert.equal(missing.tokens,null);
   assert.equal(missing.usage,'unknown');
 });
+
+test('revoking an active key cancels the upstream without fallback',async t=>{
+  const {save,state,combo,call,records}=await fixture(t);
+  await combo('cancel',['slow','good']);
+  const {token}=await save('gateway/key',{name:'Temporary',scope:'*'});
+  const id=(await state()).gateway.keys[0].id;
+  const response=call(token,'cancel');
+  for(let n=0;n<50&&!records.length;n++)await new Promise(resolve=>setTimeout(resolve,3));
+  assert.equal(records.length,1);
+  await save('gateway/revoke',{id});
+  assert.equal((await response).status,499);
+  assert.equal(records.length,1);
+  assert.equal((await state()).gateway.logs[0].attempts[0].reason,'Cancelled');
+});
