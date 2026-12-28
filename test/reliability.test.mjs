@@ -57,3 +57,34 @@ test('reopen snapshot, preserve conflicting disk file, reject stale writers and 
  assert.throws(()=>drafts(db,project,'draft-load'),/preserved/);
  assert.equal(db.prepare('SELECT body FROM editor_recovery_v1').get().body,'{');
 });
+
+import {spawnSync} from 'node:child_process';
+test('v0.20 tables survive recovery initialization and SIGKILL during next transaction',t=>{
+ const root=fixture(t),store=join(root,'workspace.sqlite');
+ let db=new DatabaseSync(store);
+ db.exec('CREATE TABLE state(id INTEGER PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE gateway_scopes(scope TEXT PRIMARY KEY, body TEXT NOT NULL)');
+ const state=JSON.stringify({projects:[{id:'p',path:root,memory:'design'}],agents:[{id:'a'}],integrations:[{name:'fixture'}],dailyTokenBudget:7000,tasks:[{id:'t',usage:{input_tokens:55}}]});
+ const scope=JSON.stringify({combos:[{id:'c'}],keys:[{hash:'fixture',scope:'c'}],logs:[{tokens:23}]});
+ db.prepare('INSERT INTO state VALUES(1,?)').run(state);
+ db.prepare("INSERT INTO gateway_scopes VALUES('workspace',?)").run(scope);
+ db.close();
+ const child=spawnSync(process.execPath,['--input-type=module','-e',`
+   import {DatabaseSync} from 'node:sqlite';
+   import {drafts} from '${new URL('../recovery.mjs',import.meta.url)}';
+   const db=new DatabaseSync(process.argv[1]);
+   db.exec('PRAGMA journal_mode=WAL');
+   drafts(db,{id:'p',path:process.argv[2]},'draft-save',{revision:null,active:'a.ts',left:'a.ts',right:'b.ts',
+     tabs:[{path:'a.ts',text:'edit',dirty:true},{path:'b.ts',fresh:true,dirty:true,text:'new'}]});
+   db.exec('BEGIN; DELETE FROM editor_recovery_v1');
+   process.kill(process.pid,'SIGKILL');
+ `,store,root]);
+ assert.equal(child.signal,'SIGKILL',child.stderr.toString());
+ db=new DatabaseSync(store);
+ t.after(()=>db.close());
+ const restored=drafts(db,{id:'p',path:root},'draft-load');
+ assert.equal(restored.active,'a.ts');
+ assert.equal(restored.right,'b.ts');
+ assert.deepEqual(restored.tabs.map(t=>t.text),['edit','new']);
+ assert.equal(db.prepare('SELECT body FROM state').get().body,state);
+ assert.equal(db.prepare('SELECT body FROM gateway_scopes').get().body,scope);
+});

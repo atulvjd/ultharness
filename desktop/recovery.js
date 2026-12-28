@@ -37,7 +37,10 @@ export function recovery({s,ask,open,activate,compare,openDialog,closeDialog,toa
   async function show(){
     if(!pending.length)return toast(button.title||'No previous session to restore.');
     const rows=[...pending],status=[];
-    for(const tab of rows)status.push(await inspect(tab));
+    for(const tab of rows){
+      const {missing,label}=await inspect(tab);
+      status.push({missing,label});
+    }
     if(!s.root.isConnected)return;
     openDialog('Recover · '+e(s.project.name),`<div class="form-content">${rows.map((t,i)=>`
       <p><strong>${e(t.path)}</strong> · ${t.dirty?'Draft':'Tab'} · ${status[i].label}
@@ -48,9 +51,10 @@ export function recovery({s,ask,open,activate,compare,openDialog,closeDialog,toa
       <p>Restore opens buffers only. Copy conflicting edits before reloading the disk version.</p></div>
       <div class="dialog-footer"><button class="button" data-forget="all">Discard all</button>
       <button class="button primary" data-restore="all">Restore all</button></div>`);
-    for(const b of document.querySelectorAll('dialog [data-diff]'))b.onclick=()=>{
-      const i=+b.dataset.diff;
-      closeDialog();compare(rows[i],status[i].content,rows[i].text);
+    for(const b of document.querySelectorAll('dialog [data-diff]'))b.onclick=async()=>{
+      const i=+b.dataset.diff,disk=await inspect(rows[i]);
+      if(disk.missing)return toast('File is unavailable.',true);
+      if(b.isConnected){closeDialog();compare(rows[i],disk.content,rows[i].text);}
     };
     for(const b of document.querySelectorAll('dialog [data-forget]'))b.onclick=()=>{
       const chosen=b.dataset.forget;
@@ -83,7 +87,7 @@ export function recovery({s,ask,open,activate,compare,openDialog,closeDialog,toa
     try{
       prior=await ask('draft-load');
       pending=prior.tabs;
-      if(pending.length){button.textContent='Recovery ('+pending.length+')';await show();}
+      if(pending.length){button.textContent='Recovery ('+pending.length+')';if(!document.querySelector('dialog[open]'))await show();}
       else if(changed)schedule();
     }catch{button.textContent='Recovery unavailable';toast('Recovery unavailable. Save edits manually.',true);}
   }

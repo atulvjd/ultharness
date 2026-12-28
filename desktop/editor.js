@@ -156,7 +156,7 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
         }
       }finally{busy=false;if(revision!==epoch)analyzeSoon();}
     }
-    setInterval(refreshTypes,2500);
+    s.refreshTypes=refreshTypes;
     async function codeInfo(f,kind,position=0){
       const doc=f.view.state.doc;
       if(doc.length>300000)return null;
@@ -343,6 +343,8 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
           })
         ]});
         f.saved=f.view.state.doc;
+        f.modified=Date.now();
+        f.view.scrollDOM.addEventListener('scroll',s.recovery.schedule);
         if (replace) {
           s.files[s.files.indexOf(replace)]=f;
           if(s.left===replace)s.left=f;
@@ -554,6 +556,7 @@ export function createEditor({e,icon,toast,taskForm,openDialog,closeDialog,getSt
     panel('tree');activate(null);refreshFiles();
     return s;
   }
+  setInterval(()=>current?.refreshTypes(),2500);
   const persist=()=>{for(const s of sessions.values())s.recovery.flush();};
   setInterval(persist,5000);window.addEventListener('pagehide',persist);
   const visible=()=>current?.root.isConnected&&!document.querySelector('dialog[open]');
