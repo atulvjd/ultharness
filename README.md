@@ -2,13 +2,14 @@
 
 A local workspace for client delivery, coding agents, and recurring operations. Turn a detailed brief into implementation, recorded checks, independent review, and bounded repair cycles.
 
-## Project editor · 0.20.0
+## Project editor · 0.21.0 candidate
 
 Ultharness opens in **Overview**. In the Mac app, choose **Projects → Open editor** (⌘5 opens Projects). The editor runs locally and needs no AI subscription.
 
 - **Navigate** with ⌘P for files, ⇧⌘F for project search, ⌃G for a line, and ⇧⌘P for commands. Search reads saved source files and caps results at 300 lines. Use the explorer to create files and folders or filter the visible tree. The start screen lists the last three saved files opened during this session. Toggle focus mode with ⇧⌘E to hide the navigation and side panels.
 - **Edit** in tabs or split two open files with ⌘\\. Use ⌘F to find and replace, ⌘S to save, and ⌥⌘S to save all. Compare unsaved edits with the saved version from the breadcrumb bar.
-- **Code intelligence** includes syntax highlighting, folding, outline and parser diagnostics where supported. For JS and TS, hover for types and use ⌘-click or F12 for definitions. The bundled TypeScript service uses the active buffer, saved relative imports and standard library declarations. It uses built-in compiler settings and skips installed packages, plugins and tsconfig aliases. Type analysis is limited to 300,000 characters per active file.
+- **Code intelligence** includes syntax highlighting, folding, outline and parser diagnostics where supported. For JS and TS, hover for types and use ⌘-click or F12 for definitions. The TypeScript worker checks visible panes against open JS/TS edits and bounded disk dependencies. It reads nearby tsconfig/jsconfig compiler options and supports path aliases. Config inheritance, project references and plugins have limited or no support. Type analysis is limited to 300,000 characters per active file.
+- **Recovery** offers previous tabs and local drafts. Compare with disk before restoring. Save explicitly. Sensitive content and recent edits may be absent. See [Reliability](docs/RELIABILITY.md).
 - **Run and debug** saved files using the toolbar. The terminal opens zsh in the project directory (Control + backtick). Hiding a terminal keeps it running. End it with the trash button. Up to four processes can run at once. The app bundles Node and npm. Other runtimes must be installed locally. JavaScript and supported TypeScript use Node Inspector, and Python uses pdb. The terminal accepts debugger commands. Only run trusted projects as commands run with your Mac account permissions.
 - **Source control** shows history, working tree and staged diffs, with individual stage and unstage buttons. Connect the Git repository root and install the macOS command line tools.
 - **Agent** (⌘L) prepares a Quick Ask about a saved file or highlighted range. The file remains in scope. Review the request, context, model and token budget before approval. In Suggest edit mode, a single fenced replacement can be reviewed as a diff while the original tab and session are open. Apply changes to the buffer, then save separately.

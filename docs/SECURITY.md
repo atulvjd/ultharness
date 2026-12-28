@@ -1,0 +1,7 @@
+# Local trust boundaries
+
+Keep the gateway disabled unless needed. Use separate scoped client keys and review every combo target before sharing context. A key permits model traffic outside task approval. Revocation aborts active matching requests. It cannot retract data already forwarded. No automatic account switching is introduced. Origin and Host checks, loopback binding, separate desktop controls and explicit provider authentication remain in place.
+
+Fallback uses configured destinations for connection errors, HTTP 408, 429 or 5xx before forwarding the response. Each ordered target is tried at most once. HTTP retry delays grow exponentially with jitter. A Retry-After above five seconds stops fallback. Other rejections and interrupted streams do not start a second generation. Connection failures may still incur upstream charges.
+
+Drafts are local plaintext in workspace.sqlite (0600), separate from exported workspace state and model prompts. Protect the data directory and backups, including SQLite sidecars. Private filenames and common credential patterns are filtered heuristically. Do not rely on filtering for arbitrary secrets. Discard is logical removal. Database corruption or concurrent changes require manual attention. Preserve the database before troubleshooting. Terminals, project commands and authorized coding tools still execute with user permissions. Review untrusted code and generated edits before running them.
