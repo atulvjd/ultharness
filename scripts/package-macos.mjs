@@ -15,6 +15,11 @@ const output = path.resolve(outputOption >= 0 ? process.argv[outputOption + 1] :
 if ([root, os.homedir(), '/'].includes(output)) throw new Error('Choose a dedicated build output directory.');
 const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x86_64' : null;
 if (!arch) throw new Error('Only Apple Silicon and Intel macOS runtimes are supported.');
+const identity=process.env.UH_DEVELOPER_ID;
+const profile=process.env.UH_NOTARY_PROFILE;
+if(identity&&!identity.startsWith('Developer ID Application:'))throw new Error('Expected Developer ID Application identity.');
+if(profile&&!identity)throw new Error('Developer ID required to notarize.');
+const signing=identity?['--options','runtime','--timestamp','--sign',identity]:['--sign','-'];
 const minimum = '14.0';
 const node = process.execPath;
 const license = path.resolve(node, '../../LICENSE');
@@ -55,7 +60,7 @@ try {
   const sheet=path.join(resources,'app/public/editor.css');
   writeFileSync(sheet,readFileSync(path.join(root,'node_modules/@xterm/xterm/css/xterm.css'),'utf8')+'\n'+readFileSync(path.join(root,'public/editor.css'),'utf8'));
   run('/usr/bin/xcrun',['clang','-O2','-Wall','-target',`${arch}-apple-macosx${minimum}`,'desktop/pty.c','-o',path.join(resources,'runtime/uh-pty')]);
-  run('/usr/bin/codesign',['--force','--sign','-',path.join(resources,'runtime/uh-pty')]);
+  run('/usr/bin/codesign',['--force',...signing,path.join(resources,'runtime/uh-pty')]);
   const licenses = new Set();
   for (const input of Object.keys(bundle.metafile.inputs)) {
     let dir = path.dirname(path.resolve(input));
@@ -94,7 +99,7 @@ try {
   run('/usr/bin/xcrun', ['swift', '-module-cache-path', cache, path.join(root, 'desktop/make-icon.swift'), iconset]);
   run('/usr/bin/iconutil', ['-c', 'icns', iconset, '-o', path.join(resources, 'Ultharness.icns')]);
   // Leave the official Node binary's signature and JIT entitlements intact.
-  run('/usr/bin/codesign', ['--force', '--sign', '-', app]);
+  run('/usr/bin/codesign', ['--force', ...signing, app]);
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]);
   run(path.join(resources, 'runtime/node'), ['--version']);
   run(path.join(resources, 'runtime/node'), [path.join(resources, 'runtime/lib/node_modules/npm/bin/npm-cli.js'), '--version']);
@@ -116,9 +121,16 @@ try {
   const dmg = path.join(output, name);
   console.log('Creating drag-to-Applications disk image…');
   run('/usr/bin/hdiutil', ['create', '-volname', 'Ultharness', '-srcfolder', image, '-format', 'UDZO', '-imagekey', 'zlib-level=9', '-ov', dmg]);
+  if(identity)run('/usr/bin/codesign',['--timestamp','--sign',identity,dmg]);
+  if(profile){
+    run('/usr/bin/xcrun',['notarytool','submit',dmg,'--keychain-profile',profile,'--wait']);
+    run('/usr/bin/xcrun',['stapler','staple',dmg]);
+    run('/usr/bin/xcrun',['stapler','validate',dmg]);
+    run('/usr/sbin/spctl',['--assess','--type','open','--context','context:primary-signature',dmg]);
+  }
   run('/usr/bin/hdiutil', ['verify', dmg]);
   const sha256 = createHash('sha256').update(readFileSync(dmg)).digest('hex');
   writeFileSync(`${dmg}.sha256`, `${sha256}  ${name}\n`);
-  writeFileSync(path.join(output, 'build-info.json'), JSON.stringify({ version: pkg.version, architecture: arch, minimumMacOS: minimum, bundledNode: process.version, bundledNpm: npmVersion, signing: 'ad-hoc (not notarized)', privateDataIncluded: false, sha256, builtAt: new Date().toISOString() }, null, 2) + '\n');
+  writeFileSync(path.join(output, 'build-info.json'), JSON.stringify({ version: pkg.version, architecture: arch, minimumMacOS: minimum, bundledNode: process.version, bundledNpm: npmVersion, signing: profile?'Developer ID + stapled':identity?'Developer ID (not notarized)':'ad-hoc (not notarized)', privateDataIncluded: false, sha256, builtAt: new Date().toISOString() }, null, 2) + '\n');
   console.log(`Created ${dmg}`);
 } finally { rmSync(work, { recursive: true, force: true }); }
