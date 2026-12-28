@@ -142,8 +142,8 @@ export function gatewayUI({getState,e,icon,openDialog,closeDialog,api,toast,refr
   const recent = () => gw().logs.filter(r=>period==='All' || Date.now()-Date.parse(r.at)<(period==='24h'?1:7)*86400000);
   function traffic(rows) {
     return rows.map(r=>`<details data-preserve-key="gw-${r.id}" class="gw-log"><summary>${chip(r.status || 'Live',!r.status?'blue':ok(r)?'green':'red')}<span><strong>${e(r.combo)}</strong><p>${e(r.client)}</p></span><code>${r.path}</code><span>${fmt(r.tokens)} tok</span><span>${time(r.ms)}</span><small>${date(r.at)}</small>${icon('chevron')}</summary>
-      ${r.attempts.map(t=>`<div class="gw-line"><strong>${e(t.name)}</strong><code>${e(t.model)}</code><p>${e(t.status||t.reason||'Waiting')} · ${time(t.ms)} to headers</p></div>`).join('')}
-      <p>Input ${fmt(r.input)} · Output ${fmt(r.output)} · ${e(r.id)}</p></details>`).join('') || blank('No requests to show','Gateway traffic will appear here. Direct agent runs are listed under Tasks.',link('endpoints','Client setup'));
+      ${r.attempts.map(t=>`<div class="gw-line"><strong>${e(t.name)}</strong><code>${e(t.model)}</code><p>${e(t.reason||t.status||'Waiting')} · ${time(t.ms)} to headers · ${e(t.usage??"unknown")} ${e(t.stream||"")} · ${time(t.durationMs)} total</p></div>`).join('')}
+      <p>Input ${fmt(r.input)} · Output ${fmt(r.output)} · Cached ${fmt(r.cached)} · Reasoning ${fmt(r.reasoning)} · ${e(r.id)}</p></details>`).join('') || blank('No requests to show','Gateway traffic will appear here. Direct agent runs are listed under Tasks.',link('endpoints','Client setup'));
   }
   function logList() {
     return traffic([...gw().active,...recent()].filter(r=>[r.combo,r.client,r.path,String(r.status),...r.attempts.flatMap(t=>[t.name,t.model])].join(' ').toLowerCase().includes(filter.toLowerCase()) && (category==='All'||(category==='Errors'?failed(r):r.attempts.length>1))));

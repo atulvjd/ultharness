@@ -1,3 +1,4 @@
+import {setTimeout as delay} from 'node:timers/promises';
 import http from 'node:http';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -53,8 +54,13 @@ async function* meter(stream, record, sse) {
     const output = u.completion_tokens ?? u.output_tokens;
     if (Number.isFinite(input)) record.input = count(input) + count(u.cache_read_input_tokens) + count(u.cache_creation_input_tokens);
     if (Number.isFinite(output)) record.output = count(output);
+    const cached=u.input_tokens_details?.cached_tokens??u.prompt_tokens_details?.cached_tokens??u.cache_read_input_tokens;
+    const reasoning=u.output_tokens_details?.reasoning_tokens??u.completion_tokens_details?.reasoning_tokens;
+    if(Number.isFinite(cached))record.cached=count(cached);
+    if(Number.isFinite(reasoning))record.reasoning=count(reasoning);
     record.tokens = count(u.total_tokens) || ((record.input ?? 0) + (record.output ?? 0) || null);
-    if (record.tokens === null && Number.isFinite(input) && Number.isFinite(output)) record.tokens = 0;
+    if (record.tokens === null && (u.total_tokens===0||record.input===0||record.output===0)) record.tokens=0;
+    record.usage=Number.isFinite(u.total_tokens)||(record.input!=null&&record.output!=null)?'reported':record.tokens!=null?'partial':'unknown';
   }
   for await (const chunk of stream) {
     if (pending !== null) {
@@ -160,7 +166,10 @@ export function createGateway({ db, profiles, keyFor, broadcast, locked, readBod
       data.keys.push(key);
       save();
       return {token};
-    } else if (action === 'revoke') data.keys = data.keys.filter(k => k.id !== body.id);
+    } else if (action === 'revoke') {
+      data.keys = data.keys.filter(k => k.id !== body.id);
+      for(const {row,controller} of pending.values())if(row.keyId===body.id)controller.abort();
+    }
     else if (action === 'clear') data.logs = [];
     else throw invalid('Unknown gateway action.',404);
     save();
@@ -213,18 +222,24 @@ export function createGateway({ db, profiles, keyFor, broadcast, locked, readBod
       const day = localDay();
       if (day !== key.day) Object.assign(key, {day, requests:0,tokens:0});
       if ((key.maxRequests && key.requests >= key.maxRequests) || (key.maxTokens && key.tokens >= key.maxTokens)) return reject(429,'Daily client limit reached.');
+      if(key.maxTokens&&[...pending.values()].some(p=>p.row.keyId===key.id))return reject(429,'Token quota awaiting usage. Try again shortly.');
       key.requests++;
       key.lastUsed = now();
-      row = {id:randomUUID(), at:key.lastUsed, client:key.name, keyId:key.id, taskId:key.taskId, combo:combo.name, path, attempts:[],tokens:null};
+      row = {id:randomUUID(), at:key.lastUsed, client:key.name, keyId:key.id, taskId:key.taskId, combo:combo.name, path,strategy:combo.strategy, attempts:[],tokens:null,usage:"unknown"};
       pending.set(row.id,{row,controller});
       const targets = order(combo,data.logs,true);
       save();
+      let wait=0;
       for (const t of targets) {
+        if(wait>5000)break;
+        if(wait)await delay(wait,null,{signal:controller.signal});
+        wait=0;
         if (controller.signal.aborted || lookup() !== key || comboById(combo.id) !== combo || !allowed(combo)) break;
         const p = resolve(t);
-        const attempt = {id:t.id, profile:t.profile, name:t.name, model:t.model, status:0};
+        const attempt = {attemptId:randomUUID(),startedAt:now(),usage:"unknown",tokens:null,id:t.id, profile:t.profile, name:t.name, model:t.model, status:0};
         row.attempts.push(attempt);
         const start = Date.now();
+        try {
         if (!p || ['localhost','127.0.0.1','[::1]'].includes(new URL(t.baseUrl).hostname) && Number(new URL(t.baseUrl).port) === data.port) {
           attempt.reason = 'Check endpoint'; continue;
         }
@@ -242,22 +257,40 @@ export function createGateway({ db, profiles, keyFor, broadcast, locked, readBod
             signal:AbortSignal.any([controller.signal,AbortSignal.timeout(300000)]), body:JSON.stringify({...body,model:t.model})});
         } catch {
           attempt.ms = Date.now() - start;
-          attempt.reason = 'Connection failed';
+          attempt.reason = controller.signal.aborted?'Cancelled':'Connection failed';
+          wait=100+Math.random()*100;
           continue;
         }
         attempt.ms = Date.now() - start;
         attempt.status = upstream.ok ? 200 : upstream.status;
         if (!upstream.ok) {
           await upstream.body?.cancel();
-          if (upstream.status >= 500 || [408,429].includes(upstream.status)) continue;
+          attempt.reason='HTTP '+upstream.status;
+          if (upstream.status >= 500 || [408,429].includes(upstream.status)) {
+            const hint=upstream.headers.get('retry-after');
+            const retry=hint&&(/^\d+$/.test(hint)?Number(hint)*1000:Date.parse(hint)-Date.now());
+            wait=Math.max(retry||0,Math.min(3000,100*2**(row.attempts.length-1))+Math.random()*100);
+            continue;
+          }
           row.status = upstream.status >= 400 ? upstream.status : 502;
           return reject(row.status,'Upstream rejected the request. Check the protocol, model and credentials.');
         }
         const sse = upstream.headers.get('content-type')?.includes('text/event-stream');
         res.writeHead(200, {'Content-Type':sse ? 'text/event-stream' : 'application/json', 'X-Content-Type-Options':'nosniff'});
+        attempt.stream=sse?"started":"none";
         await pipeline(meter(upstream.body,row,sse),res);
+        if(sse)attempt.stream='transport complete';
         row.status = 200;
         return;
+        } finally {
+          attempt.endedAt=now();
+          attempt.durationMs=Date.now()-start;
+          if(attempt.stream==='started')attempt.stream='interrupted';
+          if(attempt.stream) {
+            for(const field of ['input','output','cached','reasoning','tokens','usage'])attempt[field]=row[field];
+            if(row.status!==200)attempt.reason=controller.signal.aborted?'Cancelled':'Response interrupted';
+          }
+        }
       }
       row.status = controller.signal.aborted ? 499 : 503;
       if (!res.destroyed) reject(row.status,'No available target. Check request logs.');

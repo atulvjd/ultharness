@@ -23,6 +23,8 @@ async function fixture(t,restricted=false) {
     for await (const chunk of req) text += chunk;
     const body = JSON.parse(text);
     records.push({url:req.url,body,headers:req.headers});
+    if(body.model==='slow'){await new Promise(resolve=>setTimeout(resolve,250));res.end('{}');return;}
+    if(body.model==='duplicate'){res.writeHead(200,{'Content-Type':'text/event-stream'});res.end('data: {"usage":{"input_tokens":5}}\n'.repeat(2));return;}
     if (body.model === 'busy') { res.writeHead(429); res.end('private error'); return; }
     if (body.model === 'reject') { res.writeHead(401); res.end('private key error'); return; }
     if (body.stream) {
@@ -75,6 +77,8 @@ test('desktop controls, key scope, fallback, metadata and reported quotas', asyn
   assert.equal(records[1].body.input,'private request ✨');
   assert.equal((await call(token,'coding')).status,429);
   const g = (await state()).gateway;
+  assert.deepEqual(g.logs[0].attempts.map(a=>a.usage),['unknown','reported']);
+  assert.equal(new Set(g.logs[0].attempts.map(a=>a.attemptId)).size,2);
   assert.equal(g.keys[0].tokens,18);
   assert.equal(g.logs[0].tokens,18);
   assert.doesNotMatch(JSON.stringify(g),/private|upstream-only|uh_|"hash"/);
@@ -158,4 +162,20 @@ test('launch with the previous gateway table preserves existing workspace data',
   assert.equal(check.prepare('SELECT body FROM gateway WHERE id=1').get().body,'{}');
   assert.ok(check.prepare('SELECT body FROM state WHERE id=1').get());
   check.close();
+});
+
+test('quota serializes concurrent dispatch and keeps missing usage unknown',async t=>{
+  const {save,state,combo,call}=await fixture(t);
+  await combo('one',['slow']);
+  await combo('two',['duplicate']);
+  const {token}=await save('gateway/key',{name:'Scoped',scope:'*',maxTokens:30});
+  const responses=await Promise.all([call(token,'one'),call(token,'one')]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,429]);
+  await Promise.all(responses.map(r=>r.text()));
+  await (await call(token,'two',true)).text();
+  const [partial,missing]=(await state()).gateway.logs;
+  assert.equal(partial.tokens,5);
+  assert.equal(partial.usage,'partial');
+  assert.equal(missing.tokens,null);
+  assert.equal(missing.usage,'unknown');
 });
