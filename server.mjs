@@ -1,3 +1,4 @@
+import { assistantCatalog } from './assistant-catalog.mjs';
 import { drafts } from './recovery.mjs';
 import { chmodSync } from 'node:fs';
 import {languageTools} from './language.mjs';
@@ -790,10 +791,15 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       }
       if (req.method === 'POST' && route.startsWith('/api/')) {
         const parts = route.split('/').filter(Boolean);
-        if (parts[1] === 'gateway' || parts[1] === 'editor') {
+        if (parts[1] === 'gateway' || parts[1] === 'editor' || parts[1] === 'model-library') {
           const presented = Buffer.from(req.headers['x-ultharness-control'] || '');
           const expected = Buffer.from(gatewayControl);
           if (!expected.length || presented.length !== expected.length || !timingSafeEqual(presented, expected)) throw fail('Open the macOS app to use this feature.',403);
+          if (parts[1] === 'model-library') {
+            if(routeLock) throw fail('Model library unavailable in locked mode.',409);
+            const {source}=await readBody(req);
+            return json(await assistantCatalog(source));
+          }
           if (parts[1] === 'gateway') return json(await gateway.manage(parts[2],await readBody(req)));
           if (parts[2]==='end-terminals') { terminalPool.close(); return json({ok:true}); }
           const input = await readBody(req, ['save','create','language','draft-save'].includes(parts[2]) ? 7*1024*1024 : 300000);
