@@ -2,7 +2,7 @@
 
 A local workspace for client delivery, coding agents, and recurring operations. Turn a detailed brief into implementation, recorded checks, independent review, and bounded repair cycles.
 
-## Project editor · 0.21.0 candidate
+## Project editor · 0.21.1 candidate
 
 Ultharness opens in **Overview**. In the Mac app, choose **Projects → Open editor** (⌘5 opens Projects). The editor runs locally and needs no AI subscription.
 

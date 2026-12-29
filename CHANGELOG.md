@@ -1,5 +1,12 @@
 # Change log
 
+## 0.21.1 · Free and local agents
+
+- Open projects directly from Overview and see clearer editor focus and agent status.
+- Discover installed Ollama assistants and free OpenCode Zen entries in Team or Apps & gateways.
+- Add agents in bulk and select free OpenRouter models for Codex tasks.
+- Open OpenRouter key setup in Brave when available and save credentials with macOS Keychain.
+
 ## 0.21.0 · Reliability candidate
 
 - Refresh TypeScript imports after dependency edits and support nearby compiler options and aliases.
