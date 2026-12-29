@@ -798,7 +798,8 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           if (parts[1] === 'model-library') {
             if(routeLock) throw fail('Model library unavailable in locked mode.',409);
             const {source}=await readBody(req);
-            return json(await assistantCatalog(source));
+            if(source==='omniroute' && state.routing.provider!=='omniroute')throw fail('Select OmniRoute on Model routing first.');
+            return json(await assistantCatalog(source,state.routing.models));
           }
           if (parts[1] === 'gateway') return json(await gateway.manage(parts[2],await readBody(req)));
           if (parts[2]==='end-terminals') { terminalPool.close(); return json({ok:true}); }

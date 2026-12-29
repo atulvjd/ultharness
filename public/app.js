@@ -277,6 +277,37 @@ function tasksPage() {
   ${ready.length ? `<section class="panel queue-panel"><div class="panel-heading"><h2>Waiting to run <span class="count-label">${ready.length}</span></h2><span class="muted">High priority first · oldest submission first within each priority</span></div>${ready.map(t => `<button class="queue-row" data-task="${t.id}"><span class="priority-pill ${e(t.priority)}">${e(t.priority)}</span><strong>${e(t.title)}</strong><span>${e(t.waitReason)}</span>${icon('chevron')}</button>`).join('')}</section>` : ''}
   <section class="panel"><div class="task-toolbar"><div class="tabs"><button class="tab ${lane === 'all' ? 'active' : ''}" data-lane="all">All work <span>${state.tasks.length}</span></button><button class="tab ${lane === 'coding' ? 'active' : ''}" data-lane="coding">Coding</button><button class="tab ${lane === 'operations' ? 'active' : ''}" data-lane="operations">Operations</button></div><label class="search-field">${icon('search')}<input id="search" type="search" aria-label="Search tasks" placeholder="Find a task…" value="${e(query)}"></label></div>${taskTable(tasks)}</section>`;
 }
+function browseGatewayModels(){
+  const {provider,models,baseUrl}=state.routing;
+  if(provider!=='omniroute'||state.routing.locked)return;
+  const categories=[
+    ['labeled','Free label',m=>/(?:-free|:free|\/free)$/.test(m)&&!m.startsWith('auto/')&&m.includes('/')],
+    ['community','Community',m=>m.startsWith('horde-free/')],
+    ['local','Local',m=>m.startsWith('ollama-local/')],
+    ['auto','Free combos',m=>['ultharness-free','auto/best-free','auto/coding:free'].includes(m)]
+  ];
+  const groups=categories.map(([id,name,match])=>({id,name,items:models.filter(match)})).filter(g=>g.items.length);
+  if(!groups.length)return toast('No free labels or local routes found. Check Model routing.',true);
+  openDialog('Choose an OmniRoute model',`<div class="form-content">
+    <p>${e(baseUrl)} · These labels come from your gateway. Confirm pricing and tool support before approval. Community workers can see your prompts. Combos may switch providers.</p>
+    <div class="form-row"><label>Source<select id="omni-category">${groups.map(g=>`<option value="${g.id}">${g.name} (${g.items.length})</option>`).join('')}</select></label>
+    <label>Filter models<input id="omni-query" type="search" placeholder="Search model or provider" autofocus></label></div>
+    <div id="omni-results"></div></div>`);
+  const list=$('#omni-results'),query=$('#omni-query'),category=$('#omni-category');
+  function draw(){
+    const matches=groups.find(g=>g.id===category.value).items.filter(m=>m.toLowerCase().includes(query.value.trim().toLowerCase()));
+    list.innerHTML=matches.map((m,i)=>`<div class="library-row"><code>${e(m)}</code><button type="button" class="button subtle" data-pick="${i}">New task</button></div>`).join('')||'<p>No matches in this source.</p>';
+    for(const b of $$('[data-pick]',list))b.onclick=()=>{
+      const model=matches[Number(b.dataset.pick)];
+      if(state.routing.locked||state.routing.provider!==provider||state.routing.baseUrl!==baseUrl||!state.routing.models.includes(model))return toast('Gateway changed. Refresh models first.',true);
+      if(!agent('agent_codex')?.enabled||!agent('agent_codex')?.available)return toast('Enable and install Codex for routed tasks.',true);
+      taskForm({agentId:'agent_codex',ask:true,routing:{provider,model}});
+    };
+  }
+  query.oninput=category.onchange=draw;
+  draw();
+}
+
 function modelLibrary(){
   if(!state.server.desktop || state.routing.locked)return '';
   const free=state.integrations.find(p=>p.preset==='openrouter-free');
@@ -293,6 +324,12 @@ function modelLibrary(){
     </div></div>
     ${models.length?`<div class="free-choices"><label>OpenRouter · ${models.length} options<select id="free-choice">${models.map(m=>`<option ${m==='openrouter/free'?'selected':''}>${e(m)}</option>`).join('')}</select></label>
       <button class="button primary" data-action="free-task" data-id="${e(free.id)}">${free.keyConfigured?'New task':'Set up key'}</button></div>`:''}
+    ${state.routing.provider==='omniroute'?`<div class="omni-library">
+      <div><h3>OmniRoute</h3><p>Browse free labels, local models and community workers. Prices are unverified. Adding agents requires an OpenCode provider named omniroute.</p></div>
+      <div class="integration-card-actions">
+        <button class="button primary" data-action="omni-browse">Browse models</button>
+        <button class="button subtle" data-action="discover-agents" data-id="omniroute">Find coding agents</button>
+      </div></div>`:''}
     <p>Adding an agent does not start a run. Catalog availability and usage limits can change. CLI text output does not report token counts.</p>
   </section>`;
 }
@@ -681,10 +718,15 @@ document.addEventListener('click', async event => {
     if (action === 'adapter-edit') return adapterForm(id);
     if (action === 'adapter-import') return openDialog('Import an agent adapter', `<form id="adapter-import-form"><div class="form-content"><label>Adapter JSON<textarea name="configuration" rows="12" required></textarea></label><p>Import opens a reviewable form. It does not run commands or import account credentials.</p></div><div class="dialog-footer"><button class="button primary">Review configuration</button></div></form>`,true);
     if (action === 'adapter-export') return openDialog('Export agent configuration', `<div class="form-content"><p>Metadata and environment variable names only. Review before sharing; paths and arguments may contain private information.</p><textarea rows="16" readonly>${e(JSON.stringify(agent(id).adapter,null,2))}</textarea></div>`,true);
-    if(action==='discover-agents'||action==='free-refresh'){
+    if(['discover-agents','free-refresh','omni-browse'].includes(action)){
       const label=trigger.textContent;
       trigger.disabled=true;trigger.textContent='Checking catalog…';
       try{
+        if(action==='omni-browse'||id==='omniroute'){
+          await api('routing/test',{});
+          await refresh();
+          if(action==='omni-browse')return browseGatewayModels();
+        }
         if(action==='discover-agents')return await discoverAgents(id);
         const free=state.integrations.find(p=>p.preset==='openrouter-free') ||
           await api('integrations',{preset:'openrouter-free',model:'openrouter/free'});
