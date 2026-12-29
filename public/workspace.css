@@ -243,3 +243,12 @@ body { background:radial-gradient(ellipse at 0 0,#193541,transparent 48%),#0c111
 .omni-library>div:first-child { flex:1 1 280px }
 .omni-library p { margin:5px 0 0; font-size:12px }
 #omni-results .library-row code { flex:1; min-width:0 }
+.model-library .omni-library { margin-bottom:14px }
+.local-filters { display:grid; grid-template-columns:2fr 1fr 1fr; gap:12px }
+.local-filters label { min-width:0 }
+#local-job { color:var(--accent); font-size:13px }
+#local-rows { max-height:46vh; overflow:auto; padding:4px 12px 4px 4px }
+#local-rows .library-row { margin:0; gap:8px }
+#local-rows .library-row>div { flex:1; min-width:130px }
+#local-rows .library-row p { font-size:12px; color:var(--muted) }
+@media(max-width:680px) { .local-filters { grid-template-columns:1fr 1fr } .local-filters label:first-child { grid-column:1/-1 } }

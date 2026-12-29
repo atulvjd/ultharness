@@ -308,12 +308,88 @@ function browseGatewayModels(){
   draw();
 }
 
+async function localLibrary(){
+  async function call(action,id){
+    const r=await fetch('/api/model-library/local',{method:'POST',headers:{'Content-Type':'application/json',
+      'X-Ultharness-Control':window.ultharnessGatewayControl||''},body:JSON.stringify({action,id})});
+    const data=await r.json();
+    if(!r.ok)throw Error(data.error||'Ollama did not respond.');
+    return data;
+  }
+  let data=await call('list'),confirmId='',busy=false,timer;
+  openDialog('Local model library',`<div class="form-content local-library">
+    <p>Install from Ollama on this Mac. Sizes are estimates from the registry. Memory use varies. Check each license before downloading. Assistants accept text only.</p>
+    <div class="local-filters"><label>Search<input type="search" id="local-search" placeholder="Qwen, Gemma, DeepSeek…" autofocus></label>
+    <label>Category<select id="local-group"><option>All</option><option>Installed</option><option>Coding</option><option>Reasoning</option><option>Chat</option><option>Vision</option></select></label>
+    <label>Download size<select id="local-size"><option value="0">Any size</option><option value="1">Under 1 GB</option><option value="3">Under 3 GB</option><option value="5">Under 5 GB</option></select></label></div>
+    <div id="local-job" aria-live="polite"></div><div id="local-rows"></div></div>
+    <div class="dialog-footer"><button class="button" id="local-refresh">Refresh</button><button class="button primary" data-action="close-dialog">Done</button></div>`,true);
+  const box=$('.local-library'),list=$('#local-rows'),notice=$('#local-job');
+  const size=n=>n>=1e9?(n/1e9).toFixed(2)+' GB':Math.ceil(n/1e6)+' MB';
+  const existing=id=>state.agents.find(a=>a.adapter?.command==='ollama'&&JSON.stringify(a.adapter.reviewArgs)===JSON.stringify(['run',id]));
+  const active=()=>['starting','downloading','verifying'].includes(data.job?.phase);
+  function draw(){
+    clearTimeout(timer);
+    if(!box.isConnected)return;
+    const q=$('#local-search').value.toLowerCase().trim(),group=$('#local-group').value,limit=Number($('#local-size').value)*1e9;
+    const matches=data.models.filter(m=>m.id.includes(q)&&(!limit||m.bytes<limit)&&
+      (group==='All'||group===m.group||group==='Installed'&&data.installed.includes(m.id)));
+    const job=data.job;
+    notice.innerHTML=!data.cli?'Install Ollama CLI to enable local assistants.':!data.online?'Start Ollama from Model Services and refresh.':
+      job?`<strong>${e(job.id)}</strong> · ${e(job.phase)} ${job.phase==='downloading'?' · current layer '+job.layerPercent+'%':''}
+      ${active()?'<button class="button" data-local="cancel">Cancel download</button>':job.phase==='failed'?'Check network, free space and Ollama version.':''}`:'Ollama connected';
+    list.innerHTML=`<p>${matches.length} of ${data.models.length} variants</p>`+matches.map(m=>{
+      const installed=data.installed.includes(m.id),saved=existing(m.id),confirm=confirmId===m.id;
+      const disabled=busy||!data.cli||!data.online||(!installed&&active());
+      return `<div class="library-row" data-model="${e(m.id)}"><div><strong>${e(m.id)}</strong>
+        <p>${m.group} · ${installed?'Installed':'~'+size(m.bytes)} · <a class="text-link" href="https://ollama.com/library/${e(m.id)}">Model details ↗</a></p></div>
+        <button class="button ${confirm?'primary':'subtle'}" data-local="${installed?saved?'ask':'add':confirm?'pull':'confirm'}" ${disabled?'disabled':''}>
+        ${installed?saved?'Ask':'Add to team':confirm?'Download '+size(m.bytes):'Install'}</button>
+        ${confirm?'<button class="button" data-local="back">Cancel</button>':''}</div>`;
+    }).join('');
+    if(active())timer=setTimeout(async()=>{
+      if(!box.isConnected)return;
+      try{
+        data.job=(await call('status')).job;
+        if(!active())data=await call('list');
+        draw();
+      }catch{notice.textContent='Status unavailable. Refresh to reconnect.';}
+    },1200);
+  }
+  async function handle(action,id){
+    if(busy||!action)return;
+    busy=true;
+    clearTimeout(timer);
+    confirmId='';
+    try{
+      if(action==='confirm')confirmId=id;
+      if(action==='pull'||action==='cancel')data.job=(await call(action,id)).job;
+      if(action==='refresh'||data.job?.phase==='installed'&&action==='pull')data=await call('list');
+      if(action==='add'&&!existing(id)){
+        await api('adapters',await call('adapter',id));
+        await refresh();
+      }
+      if(action==='ask')taskForm({agentId:existing(id).id,ask:true,routing:{provider:'direct'}});
+    }catch(err){toast(err.message,true);}
+    finally{busy=false;draw();}
+  }
+  box.onclick=ev=>{
+    const b=ev.target.closest('[data-local]');
+    if(b)handle(b.dataset.local,b.closest('[data-model]')?.dataset.model||data.job?.id);
+  };
+  $('#local-refresh').onclick=()=>handle('refresh');
+  for(const input of $$('input,select',box))input.oninput=()=>{confirmId='';draw();};
+  draw();
+}
+
 function modelLibrary(){
   if(!state.server.desktop || state.routing.locked)return '';
   const free=state.integrations.find(p=>p.preset==='openrouter-free');
   const models=free?.models||[];
   return `<section class="panel project-card model-library">
     <div class="section-title"><h2>Free & local models</h2><a class="text-link" href="https://openrouter.ai/settings/keys">OpenRouter sign-in ↗</a></div>
+    <div class="omni-library"><div><h3>Local model library</h3><p>Explore coding, chat and reasoning models by size. Download only the ones you want.</p></div>
+    <button class="button primary" data-action="local-library">Browse local models</button></div>
     <div class="integration-grid">
     ${[['ollama','Ollama','Local text assistants for questions and pasted code. Start Ollama first.'],
       ['opencode','OpenCode Zen','Hosted coding agents with Plan and Build modes. Free providers may retain inputs. Use non-sensitive projects.']].map(([source,name,detail])=>`
@@ -718,6 +794,7 @@ document.addEventListener('click', async event => {
     if (action === 'adapter-edit') return adapterForm(id);
     if (action === 'adapter-import') return openDialog('Import an agent adapter', `<form id="adapter-import-form"><div class="form-content"><label>Adapter JSON<textarea name="configuration" rows="12" required></textarea></label><p>Import opens a reviewable form. It does not run commands or import account credentials.</p></div><div class="dialog-footer"><button class="button primary">Review configuration</button></div></form>`,true);
     if (action === 'adapter-export') return openDialog('Export agent configuration', `<div class="form-content"><p>Metadata and environment variable names only. Review before sharing; paths and arguments may contain private information.</p><textarea rows="16" readonly>${e(JSON.stringify(agent(id).adapter,null,2))}</textarea></div>`,true);
+    if(action==='local-library')return await localLibrary();
     if(['discover-agents','free-refresh','omni-browse'].includes(action)){
       const label=trigger.textContent;
       trigger.disabled=true;trigger.textContent='Checking catalog…';
