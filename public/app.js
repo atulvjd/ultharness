@@ -80,7 +80,9 @@ async function openEditor(id) {
   if (!p?.available) return toast('Reconnect the project folder first.', true);
   const { createEditor } = await import('./editor.js');
   editor ??= createEditor({ e,icon,toast,taskForm,openDialog,closeDialog,getState:()=>state });
+  if (view !== "projects") navigate("projects");
   editingProject = id;
+  try { localStorage.setItem('last-editor-project',id); } catch {}
   render();
   window.scrollTo(0,0);
 }
@@ -192,13 +194,31 @@ function recoveryPanel() {
   if (!tasks.length && !missions.length) return '';
   return `<section class="panel project-card"><h2>Recover interrupted work</h2><p>Saved logs, reports and project changes are retained. Review partial changes before retrying. A new attempt may repeat work and consume more tokens.</p>${tasks.map(t=>`<p><button class="text-button" data-task="${t.id}">${e(t.title)} · Review & retry</button></p>`).join('')}${missions.map(d=>`<p><button class="text-button" data-action="delivery-review-scope" data-id="${d.id}">${e(d.title)} · Review & restart mission</button></p>`).join('')}</section>`;
 }
+function projectShortcuts() {
+  if (!state.server.desktop) return '';
+  let last;
+  try { last = localStorage.getItem('last-editor-project'); } catch {}
+  const folders = state.projects.filter(p => p.available)
+    .sort((a,b) => Number(b.id === last) - Number(a.id === last)).slice(0,3);
+  return `<section class="project-shortcuts" aria-label="Open in editor">
+    <div class="shortcut-head"><h2>Open in editor</h2><a href="#projects" class="text-link">All projects ${icon('chevron')}</a></div>
+    <div class="shortcut-list">${folders.map(p => {
+      const label = editor?.dirty(p.id) ? 'In progress' : p.id === last ? 'Last opened' : '';
+      return `<button class="shortcut-folder" data-action="project-open" data-id="${e(p.id)}" title="${e(p.path)}">
+        ${icon('folder')}<span><strong>${e(p.name)}</strong><small>${e(p.path)}</small></span>
+        ${label ? `<em>${label}</em>` : ''}${icon('chevron')}</button>`;
+    }).join('')}
+    <button data-action="new-project" class="shortcut-add">${icon('plus')} Connect folder</button></div>
+  </section>`;
+}
 function overview(approvals, running) {
   const deliveries = state.deliveries || [];
   const active = deliveries.filter(d => ['planning', 'building', 'checking', 'reviewing'].includes(d.status));
   const waiting = deliveries.filter(d => ['blocked', 'awaiting_acceptance'].includes(d.status));
   const accepted = deliveries.filter(d => d.status === 'accepted');
   const team = state.agents.filter(a => !a.internal);
-  return `${heading('WORKSPACE OVERVIEW', 'Welcome to your workspace.', 'A little clarity for everything you’re building.', button('New task', 'new-task', 'plus', 'subtle'))}
+  return `${heading('LOCAL WORKSPACE', 'Overview', '', button('New task', 'new-task', 'plus', 'subtle'))}
+  ${projectShortcuts()}
   <div class="overview-bento">${missionLaunchPanel(team, running)}${completionTile()}</div>
   <div class="summary-grid">
     <div class="summary-card"><div class="summary-label"><span class="metric-number">01</span>Active deliveries <span class="stat-icon">${icon('folder')}</span></div><div class="summary-value">${active.length}<span>in progress</span></div><div class="summary-caption"><span class="dot lime-dot"></span>${deliveries.length} ${deliveries.length === 1 ? 'client brief' : 'client briefs'} in your workspace</div></div>
@@ -224,18 +244,18 @@ function missionLaunchPanel(team, running) {
   const ready = team.filter(a => a.available && a.enabled);
   return `<section class="mission-launch" aria-labelledby="mission-launch-title">
     <div class="mission-launch-main">
-      <div class="mission-launch-kicker">${icon('spark')}YOUR NEXT MOVE</div>
-      <h2 id="mission-launch-title">What would you like to do?</h2>
-      <p>A quick answer or a complete build. Start with an idea.</p>
+      <div class="mission-launch-kicker">${icon('spark')}AGENT WORKSPACE</div>
+      <h2 id="mission-launch-title">Start a task</h2>
+      <p>Ask about your code or plan a change with an agent.</p>
       <form id="aim-launch-form" class="aim-composer"><fieldset class="composer-modes"><legend class="sr-only">Choose Ask or Build mode</legend><label><input type="radio" name="intent" value="ask" ${composerIntent === 'ask' ? 'checked' : ''}><span>${icon('spark')}Ask<small>One focused answer</small></span></label><label><input type="radio" name="intent" value="build" ${composerIntent === 'build' ? 'checked' : ''}><span>${icon('code')}Build<small>Implement & verify</small></span></label></fieldset>
         <label class="sr-only" for="overview-aim">Describe your next mission</label>
         <textarea id="overview-aim" name="aim" rows="3" maxlength="16000" required placeholder="Ask a question or describe what you want to build…">${e(missionDraft)}</textarea>
-        <div class="aim-composer-bottom"><span>${icon('link')}Your project. Your model. Your call.</span><button type="submit" class="button primary">Continue ${icon('arrow')}</button></div>
+        <div class="aim-composer-bottom"><span>${icon('link')}Choose project and agent next</span><button type="submit" class="button primary">Continue ${icon('arrow')}</button></div>
       </form>
     </div>
     <aside class="mission-launch-side" aria-label="Available team">
       <div class="mission-team-heading"><span>Your agents</span><a href="#team" class="text-link">Manage</a></div>
-      <div class="mission-team-list">${team.slice(0, 5).map(a => `<div class="mission-team-member">${avatar(a, true)}<div><strong>${e(a.name)}</strong><span>${e(a.role)}</span></div><span class="mission-team-state ${a.activeTaskId ? 'working' : ''}">${!a.enabled ? 'Paused' : a.activeTaskId ? 'Working' : a.available ? 'Ready' : 'Offline'}</span></div>`).join('') || '<p class="muted">Add an agent to get started.</p>'}</div>
+      <div class="mission-team-list">${team.slice(0, 5).map(a => `<div class="mission-team-member">${avatar(a, true)}<div><strong>${e(a.name)}</strong><span>${e(a.role)}</span></div><span class="mission-team-state ${a.enabled && a.available ? 'online' : ''} ${a.activeTaskId ? 'working' : ''}">${!a.enabled ? 'Paused' : a.activeTaskId ? 'Working' : a.available ? 'Ready' : 'Offline'}</span></div>`).join('') || '<p class="muted">Add an agent to get started.</p>'}</div>
       <a class="mission-live-link" href="#live">${icon('activity')}<span>${running.length ? `${running.length} ${running.length === 1 ? 'task' : 'tasks'} running` : `${ready.length} ${ready.length === 1 ? 'agent' : 'agents'} ready`}<small>Open live workspace</small></span>${icon('chevron')}</a>
     </aside>
   </section>`;

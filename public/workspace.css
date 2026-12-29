@@ -171,3 +171,61 @@ select { background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 .split-diff td.added { background: rgba(79, 214, 153, .15); }
 .split-diff td.diff-hunk { background: rgba(127, 173, 237, .13); }
 .split-diff th { position: sticky; top: 0; background: #222a3c; }
+
+/* Desktop surfaces and project launch controls */
+:root {
+  --bg:#0e1320; --panel:#1a2334; --raised:#253149; --field:#101827;
+  --line:#a5bbde29; --muted:#bcc8dc; --faint:#9aacc6; --radius:13px;
+}
+body { background:radial-gradient(ellipse at 0 0,#193541,transparent 48%),#0c111c; background-attachment:fixed }
+.shell { background:#111928; border-color:var(--line); box-shadow:0 12px 36px #02050e44 }
+.topbar { background:#151f30f5 }
+.workspace-search { background:#0f1726; border-color:var(--line) }
+.page-heading p:empty { display:none }
+.page-heading:has(+ .project-shortcuts) { margin-bottom:18px }
+.page-heading:has(+ .project-shortcuts) .eyebrow { display:none }
+.project-shortcuts { margin-bottom:22px }
+.shortcut-head,.shortcut-list,.shortcut-folder,.shortcut-add,.shortcut-head a { display:flex; align-items:center; gap:10px }
+.shortcut-head { justify-content:space-between; margin-bottom:8px }
+.shortcut-head h2 { font-size:14px; color:#c8d6eb }
+.shortcut-head a { gap:3px }
+.shortcut-head .icon,.shortcut-folder>.icon:last-child { width:14px; height:14px }
+.shortcut-list { align-items:stretch; flex-wrap:wrap }
+.shortcut-folder,.shortcut-add {
+  background:#1a2639; border:1px solid var(--line); border-radius:12px;
+  min-height:66px; padding:12px 15px; font-size:13px; text-align:left;
+}
+.shortcut-folder { flex:1 1 230px; min-width:0 }
+.shortcut-folder>.icon:first-child { color:#9fe1f6; width:21px; height:21px; flex:none }
+.shortcut-folder:nth-child(2)>.icon:first-child { color:#c9b7fc }
+.shortcut-folder:nth-child(3)>.icon:first-child { color:#9ce0c6 }
+.shortcut-folder span { min-width:0; flex:1 }
+.shortcut-folder :is(strong,small) { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.shortcut-folder small { font:11px/1.6 var(--mono); color:#aabbd4; direction:rtl; text-align:left; unicode-bidi:plaintext }
+.shortcut-folder em { color:#a1dfef; font-size:11px; font-style:normal }
+.shortcut-add { justify-content:center; color:#b9cce6; background:transparent; border:1px dashed #9fbce052 }
+.shortcut-list button:hover { background:#223550; border-color:#8adcf080; color:white }
+.overview-bento :is(.mission-launch-main,.mission-launch-side,.completion-tile),.summary-grid .summary-card {
+  border:1px solid var(--line); border-radius:14px; background:#192335; box-shadow:0 3px 8px #06091518;
+}
+.overview-bento .mission-launch-main { background:radial-gradient(ellipse at 8% 0,#204151,transparent 74%),#192639 }
+.mission-launch-kicker { color:#a7eafa; letter-spacing:1.3px; font-size:10px }
+.aim-composer { background:#0f1929; border-color:#b7cee43b }
+.aim-composer textarea { font-size:15px; min-height:102px }
+.aim-composer-bottom>span,.mission-team-member>div>span,.mission-team-state,.completion-tile>p,.summary-caption { font-size:11px; color:var(--muted) }
+.mission-team-state.online { color:#8ce3c0 }
+.mission-team-state.working { color:#a4dfff }
+.mission-team-member strong,.mission-team-heading,.summary-label { font-size:13px }
+.summary-value,.dial-label strong { font-variant-numeric:tabular-nums }
+.summary-grid .metric-number { display:none }
+@media(min-width:861px) {
+  .shell { margin:14px 14px 14px 90px; min-height:calc(100vh - 28px); border-radius:16px }
+  .sidebar { inset:14px auto 14px 14px; width:62px; padding:12px 9px 0; background:#172336; border-radius:16px; border-color:var(--line) }
+  .topbar { height:58px; border-radius:16px 16px 0 0 }
+  .workspace-search { min-width:260px }
+}
+@media(max-width:680px) {
+  .shortcut-list { display:grid; grid-template-columns:minmax(0,1fr) }
+  .shortcut-add { min-height:40px }
+  .shortcut-folder em { display:none }
+}
