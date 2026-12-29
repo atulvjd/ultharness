@@ -19,13 +19,21 @@ export function modelId(value) {
   return model;
 }
 
-export async function discoverModels(baseUrl, apiKey = '') {
+export function freeRouterEntry(m) {
+  const zero = value => value === 0 || (typeof value === 'string' && /^0(?:\.0+)?$/.test(value));
+  return typeof m?.id === 'string' && (m.id==='openrouter/free'||m.id.endsWith(':free')) &&
+    zero(m.pricing?.prompt) && zero(m.pricing?.completion) &&
+    (!m.endpoints || m.endpoints.some(path=>path.endsWith('/responses'))) &&
+    (!m.supported_parameters || m.supported_parameters.includes('tools'));
+}
+
+export async function discoverModels(baseUrl, apiKey = '', freeOnly = false) {
   const endpoint = normalizeBaseUrl(baseUrl);
   let response;
   try {
     response = await fetch(`${endpoint}/models`, {
       headers: { Accept: 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
-      signal: AbortSignal.timeout(8000), redirect: 'error'
+      signal: AbortSignal.timeout(freeOnly ? 60000 : 8000), redirect: 'error'
     });
   } catch { throw new Error('Cannot reach the model gateway. Confirm its URL and try again.'); }
   if (!response.ok) {
@@ -43,7 +51,7 @@ export async function discoverModels(baseUrl, apiKey = '') {
   let result;
   try { result = JSON.parse(text); } catch { throw new Error('The gateway did not return a JSON model catalog. Check the base URL.'); }
   if (!Array.isArray(result.data)) throw new Error('The gateway returned an unexpected model catalog');
-  const models = [...new Set(result.data.filter(m => m && typeof m.id === 'string').map(m => modelId(m.id)).filter(Boolean))].slice(0, 10000).sort();
+  const models = [...new Set(result.data.filter(m => m && typeof m.id === 'string' && (!freeOnly || freeRouterEntry(m))).map(m => modelId(m.id)).filter(Boolean))].slice(0, 10000).sort();
   return models;
 }
 

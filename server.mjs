@@ -8,7 +8,7 @@ import { workspaceBase, openWorkspace, verifyWorkspace, isolatedDiff, applyIsola
 import { backupDocument, restoreDocument } from './workspace-backup.mjs';
 import { adapterSettings, resolveExecutable, adapterArgs, adapterEnvironment } from './adapters.mjs';
 import http from 'node:http';
-import { gatewayPresets, installedApps, integrationSettings, antigravityArgs } from './integrations.mjs';
+import { isFreeId, gatewayPresets, installedApps, integrationSettings, antigravityArgs } from './integrations.mjs';
 import { taskContext, listContext, contextInstructions } from './context.mjs';
 import { createCheckpoint, checkpointDiff, restoreCheckpoint } from './checkpoints.mjs';
 import { normalizeUsage, addUsage, usageTotals, tokenBudget, taskTokens, dailyUsage } from './usage.mjs';
@@ -304,6 +304,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
       if (!profile) throw fail('Saved gateway connection not found',404);
       const model = modelId(body.model || profile.model);
       if (!model) throw fail('Choose a model for this connection');
+      if(profile.preset==='openrouter-free' && (!isFreeId(model) || (model!=='openrouter/free' && !profile.models.includes(model)))) throw fail('Choose a free model from the refreshed catalog.');
       assertAllowedRoute({...profile,model});
       if (!['codex','claude'].includes(agent.kind) || (agent.kind === 'claude' && profile.provider !== 'omniroute')) throw fail('This connection requires Codex; Claude supports OmniRoute connections only.');
       if (profile.provider === 'openrouter' && !keyFor(profile)) throw fail('Configure the OpenRouter key before running.');
@@ -889,8 +890,9 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           if (parts[3] === 'test') {
             const target = profile.baseUrl;
             try {
-              const models = await discoverModels(target,keyFor(profile));
-              if (!state.integrations.includes(profile) || profile.baseUrl !== target) throw fail('Connection changed during discovery. Test again.',409);
+              const freeOnly = profile.preset==='openrouter-free';
+              const models = await discoverModels(target,freeOnly?'':keyFor(profile),freeOnly);
+              if (!state.integrations.includes(profile) || profile.baseUrl !== target || (profile.preset==='openrouter-free')!==freeOnly) throw fail('Connection changed during discovery. Test again.',409);
               Object.assign(profile,{models,status:'connected',checkedAt:stamp(),error:null});
             } catch(error) { if (state.integrations.includes(profile)) Object.assign(profile,{status:'error',checkedAt:stamp(),error:redact(error.message)}); change(); throw error; }
             change(); return json({...profile,keyConfigured:!!keyFor(profile)});
@@ -899,7 +901,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           if (!profile && state.integrations.length >= 40) throw fail('Save at most 40 connections.');
           const settings = integrationSettings({...profile,...body});
           const saved = profile || {id:id('gateway'),createdAt:stamp()};
-          const changed = saved.baseUrl !== settings.baseUrl || saved.provider !== settings.provider;
+          const changed = saved.preset !== settings.preset || saved.baseUrl !== settings.baseUrl || saved.provider !== settings.provider;
           Object.assign(saved,settings,changed ? {models:[],status:'unchecked',error:null,checkedAt:null}:{});
           if (body.apiKey?.trim()) { routingKeys.set(saved.baseUrl,body.apiKey.trim()); redactions.add(body.apiKey.trim()); }
           if (body.clearKey === true) routingKeys.delete(saved.baseUrl);
