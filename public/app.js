@@ -277,9 +277,73 @@ function tasksPage() {
   ${ready.length ? `<section class="panel queue-panel"><div class="panel-heading"><h2>Waiting to run <span class="count-label">${ready.length}</span></h2><span class="muted">High priority first · oldest submission first within each priority</span></div>${ready.map(t => `<button class="queue-row" data-task="${t.id}"><span class="priority-pill ${e(t.priority)}">${e(t.priority)}</span><strong>${e(t.title)}</strong><span>${e(t.waitReason)}</span>${icon('chevron')}</button>`).join('')}</section>` : ''}
   <section class="panel"><div class="task-toolbar"><div class="tabs"><button class="tab ${lane === 'all' ? 'active' : ''}" data-lane="all">All work <span>${state.tasks.length}</span></button><button class="tab ${lane === 'coding' ? 'active' : ''}" data-lane="coding">Coding</button><button class="tab ${lane === 'operations' ? 'active' : ''}" data-lane="operations">Operations</button></div><label class="search-field">${icon('search')}<input id="search" type="search" aria-label="Search tasks" placeholder="Find a task…" value="${e(query)}"></label></div>${taskTable(tasks)}</section>`;
 }
+function modelLibrary(){
+  if(!state.server.desktop || state.routing.locked)return '';
+  const free=state.integrations.find(p=>p.preset==='openrouter-free');
+  const models=free?.models||[];
+  return `<section class="panel project-card model-library">
+    <div class="section-title"><h2>Free & local models</h2><a class="text-link" href="https://openrouter.ai/settings/keys">OpenRouter sign-in ↗</a></div>
+    <div class="integration-grid">
+    ${[['ollama','Ollama','Local text assistants for questions and pasted code. Start Ollama first.'],
+      ['opencode','OpenCode Zen','Hosted coding agents with Plan and Build modes. Free providers may retain inputs. Use non-sensitive projects.']].map(([source,name,detail])=>`
+      <div><h3>${name}</h3><p>${detail}</p><button class="button subtle" data-action="discover-agents" data-id="${source}">Find ${source==='ollama'?'installed':'free'} models</button></div>`).join('')}
+    <div><h3>OpenRouter · Codex</h3><p>Free variants with a personal API key. Rate limits apply. Refresh checks the public catalog only.</p>
+      <button class="button subtle" data-action="free-refresh">${free?'Refresh':'Load'} free models</button>
+      ${free?`<button class="text-button" data-action="keychain-key" data-id="${e(free.id)}">${free.keyConfigured?'Manage':'Add'} key</button>`:''}
+    </div></div>
+    ${models.length?`<div class="free-choices"><label>OpenRouter · ${models.length} options<select id="free-choice">${models.map(m=>`<option ${m==='openrouter/free'?'selected':''}>${e(m)}</option>`).join('')}</select></label>
+      <button class="button primary" data-action="free-task" data-id="${e(free.id)}">${free.keyConfigured?'New task':'Set up key'}</button></div>`:''}
+    <p>Adding an agent does not start a run. Catalog availability and usage limits can change. CLI text output does not report token counts.</p>
+  </section>`;
+}
+
+async function discoverAgents(source){
+  const response=await fetch('/api/model-library',{method:'POST',headers:{'Content-Type':'application/json',
+    'X-Ultharness-Control':window.ultharnessGatewayControl||''},body:JSON.stringify({source})});
+  const entries=await response.json();
+  if(!response.ok)throw new Error(entries.error||'Discovery failed.');
+  if(!entries.length)return toast('No matching models found. Check the provider and try again.',true);
+  const installed=a=>state.agents.find(t=>t.adapter?.command===a.command &&
+    JSON.stringify(t.adapter.reviewArgs)===JSON.stringify(a.reviewArgs));
+  openDialog('Add assistants',`<div class="form-content">
+    <p>${e(entries[0].description)} Runs require approval. These agents use the installed CLI and your Mac account permissions.</p>
+    ${entries.map((a,i)=>`<div class="library-row"><div><strong>${e(a.name)}</strong><br><code>${e([a.command,...a.reviewArgs].join(' '))}</code></div>
+      <button class="button subtle" data-library-index="${i}">${installed(a)?'Ask':'Add to team'}</button></div>`).join('')}
+    </div><div class="dialog-footer"><button class="button" data-action="close-dialog">Done</button>
+      <button id="add-library" class="button primary">Add all missing agents</button></div>`);
+  const addAll=$('#add-library');
+  addAll.onclick=async()=>{
+    const buttons=$$('[data-library-index]');
+    addAll.disabled=true;
+    buttons.forEach(b=>b.disabled=true);
+    try{
+      for(const a of entries)if(!installed(a)){
+        const saved=await api('adapters',a);
+        if(!state.agents.some(t=>t.id===saved.id))state.agents.push(saved);
+      }
+      closeDialog();
+      toast('Agents added to Team');
+    }catch(err){toast(err.message,true);}
+    finally{await refresh();buttons.forEach(b=>b.disabled=false);addAll.disabled=false;}
+  };
+  for(const button of $$('[data-library-index]')) button.onclick=async()=>{
+    const a=entries[Number(button.dataset.libraryIndex)],existing=installed(a);
+    if(existing)return taskForm({agentId:existing.id,ask:true,routing:{provider:'direct'}});
+    button.disabled=true;
+    try{
+      await api('adapters',a);
+      await refresh();
+      button.textContent='Ask';
+      toast(a.name+' added to Team');
+    }catch(err){toast(err.message,true);}
+    finally{button.disabled=false;}
+  };
+}
+
 function teamPage() {
   return `${heading('THE RIGHT AGENT FOR THE WORK', 'Meet your team', 'Local tools for routine checks. AI agents for the work that needs reasoning.')}
   <div class="info-strip">${icon('link')}<span>CLI availability is detected on this machine. Provider sign-in is checked when a run starts.</span></div>
+  ${modelLibrary()}
   <div class="agent-grid team-grid">${state.agents.map(a => agentCard(a)).join('')}</div>
   <section class="panel scope-panel"><div>${icon('shield')}</div><div><h3>You set the scope.</h3><p>AI tasks wait for your approval. Review mode asks for analysis; edit mode allows workspace changes. Codex uses its CLI sandbox. Claude has a fixed file-tool allowlist. Scout and Pulse inspect locally. Verifier runs the checks approved in a delivery cycle.</p><p>Pausing an agent stops new work from starting. Cancel its active task to stop a current run.</p></div></section>`;
 }
@@ -617,6 +681,23 @@ document.addEventListener('click', async event => {
     if (action === 'adapter-edit') return adapterForm(id);
     if (action === 'adapter-import') return openDialog('Import an agent adapter', `<form id="adapter-import-form"><div class="form-content"><label>Adapter JSON<textarea name="configuration" rows="12" required></textarea></label><p>Import opens a reviewable form. It does not run commands or import account credentials.</p></div><div class="dialog-footer"><button class="button primary">Review configuration</button></div></form>`,true);
     if (action === 'adapter-export') return openDialog('Export agent configuration', `<div class="form-content"><p>Metadata and environment variable names only. Review before sharing; paths and arguments may contain private information.</p><textarea rows="16" readonly>${e(JSON.stringify(agent(id).adapter,null,2))}</textarea></div>`,true);
+    if(action==='discover-agents'||action==='free-refresh'){
+      const label=trigger.textContent;
+      trigger.disabled=true;trigger.textContent='Checking catalog…';
+      try{
+        if(action==='discover-agents')return await discoverAgents(id);
+        const free=state.integrations.find(p=>p.preset==='openrouter-free') ||
+          await api('integrations',{preset:'openrouter-free',model:'openrouter/free'});
+        const result=await api('integrations/'+free.id+'/test',{});
+        toast(result.models.length+' free options found.');
+      }finally{trigger.textContent=label;trigger.disabled=false;await refresh();}
+      return;
+    }
+    if(action==='free-task'){
+      const p=state.integrations.find(t=>t.id===id);
+      if(!p.keyConfigured){window.webkit.messageHandlers.gatewayCredential.postMessage(id);return;}
+      return taskForm({agentId:'agent_codex',ask:true,routing:{provider:p.provider,integrationId:p.id,model:$('#free-choice').value}});
+    }
     if (action === 'integration-add') return integrationForm(trigger.dataset.preset || 'custom');
     if (action === 'integration-edit') return integrationForm(null,id);
     if (action === 'integration-test') { await api(`integrations/${id}/test`,{}); await refresh(); return toast('Model catalog reachable. Inference has not been tested.'); }
@@ -1084,6 +1165,7 @@ function renderContextEntries(form) {
 function integrationsPage() {
   const locked = state.routing.locked;
   return `${heading('YOUR TOOLS, CONNECTED','Apps & gateways','Use installed coding apps, save multiple model endpoints, and choose the right connection for each task.', locked ? '' : button('Import JSON','integration-import','file','subtle'))}
+    ${modelLibrary()}
     <section class="panel project-card"><h2>Set up a connection</h2><p>Choose a signed-in CLI, a model gateway, or your own installed agent.</p><button class="button primary" data-action="setup-guide">Open setup guide</button></section>
     ${gateway.section('integrations')}${connectionDiagnostics()}${adapterHub()}${locked ? '<div class="info-strip">OmniRoute-only mode is enabled. To use other apps or gateways, set ULTHARNESS_OMNIROUTE_ONLY=0 in the backend environment and restart. The existing lock has not been changed.</div>':''}
     <section class="section"><div class="section-title"><div><h2>Coding applications</h2><p>Installation is detected on this machine. Sign in within each app before using it.</p></div></div><div class="integration-grid app-grid">${(state.installedApps || []).map(app=>{
@@ -1097,7 +1179,7 @@ function integrationsPage() {
 function integrationForm(presetId, integrationId) {
   const saved = state.integrations.find(p=>p.id === integrationId);
   const preset = state.integrationPresets.find(p=>p.id === (saved?.preset || presetId)) || state.integrationPresets.find(p=>p.id === 'custom');
-  const p = saved || {...preset,model:'',credentialEnv:''};
+  const p = saved || {...preset,model:preset.id==='openrouter-free'?'openrouter/free':'',credentialEnv:''};
   openDialog(saved ? 'Edit gateway connection' : `Connect ${preset.name}`,`<form id="integration-form" data-id="${e(integrationId || '')}"><div class="form-content"><input type="hidden" name="preset" value="${e(preset.id)}"><input type="hidden" name="provider" value="${e(p.provider)}"><label>Connection name<input name="name" required maxlength="80" value="${e(p.name)}"></label><label>API base URL<input name="baseUrl" type="url" required value="${e(p.baseUrl)}" placeholder="http://127.0.0.1:PORT/v1"><small>The /v1 suffix is added if absent. Use HTTPS for remote endpoints.</small></label><label>Default model or combo<input name="model" maxlength="200" value="${e(p.model)}" list="integration-models" placeholder="Exact model ID"><datalist id="integration-models">${(p.models || []).slice(0,1000).map(m=>`<option value="${e(m)}"></option>`).join('')}</datalist></label><label>API key <span class="optional">session only</span><input type="password" name="apiKey" autocomplete="new-password" placeholder="${p.keyConfigured ? 'Leave blank to keep the configured key':'Optional for unauthenticated local servers'}"><small>Keys are held in server memory and scoped to this endpoint. They are not saved to the workspace database.</small></label><label>Environment variable for restarts <span class="optional">optional</span><input name="credentialEnv" maxlength="80" pattern="[A-Z][A-Z0-9_]*" value="${e(p.credentialEnv)}" placeholder="MY_GATEWAY_API_KEY"><small>Enter the variable name, not its secret value. Configure it in the backend environment or private settings.env.</small></label>${p.keyConfigured ? '<label class="checkbox-label"><input type="checkbox" name="clearKey">Clear the endpoint’s session key</label>':''}<p class="route-form-help">Requires a running server and an installed coding CLI. A model in the catalog must support Responses and tool calls to work with Codex. Saving does not start inference.</p>${preset.docs ? `<a class="text-link" href="${e(preset.docs)}" target="_blank" rel="noopener noreferrer">Connection documentation ${icon('link')}</a>`:''}</div><div class="dialog-footer"><button type="button" class="button" data-action="close-dialog">Cancel</button><button type="submit" class="button primary">Save connection</button></div></form>`);
 }
 
