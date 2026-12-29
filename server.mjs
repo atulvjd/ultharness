@@ -1,3 +1,4 @@
+import {downloads} from './local-downloads.mjs';
 import { assistantCatalog } from './assistant-catalog.mjs';
 import { drafts } from './recovery.mjs';
 import { chmodSync } from 'node:fs';
@@ -124,6 +125,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
   const todayUsage = () => dailyUsage(state.tasks.filter(t=>!native(getAgent(t.agentId).kind)));
   const dailyLimitReached = () => !!state.dailyTokenBudget && todayUsage().tokens >= state.dailyTokenBudget;
   const terminalPool = terminals();
+  const localDownloads=downloads();
   const languagePool = languageTools();
   const gateway = createGateway({ db, keyFor, broadcast, readBody, locked:routeLock,
     profiles:() => [{ ...state.routing, id:'current', name:state.routing.provider === 'openrouter' ? 'OpenRouter' : 'OmniRoute' }, ...state.integrations] });
@@ -797,6 +799,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
           if (!expected.length || presented.length !== expected.length || !timingSafeEqual(presented, expected)) throw fail('Open the macOS app to use this feature.',403);
           if (parts[1] === 'model-library') {
             if(routeLock) throw fail('Model library unavailable in locked mode.',409);
+            if(parts[2]==='local')return json(await localDownloads.perform(await readBody(req)));
             const {source}=await readBody(req);
             if(source==='omniroute' && state.routing.provider!=='omniroute')throw fail('Select OmniRoute on Model routing first.');
             return json(await assistantCatalog(source,state.routing.models));
@@ -1119,6 +1122,7 @@ export function createApp({ dataDir = process.env.ULTHARNESS_DATA || path.join(H
     for (const [taskId, value] of active) { stopProcess(value.child); const task = getTask(taskId); if (!terminal(task.status)) { task.status = 'failed'; task.interruptedAt = stamp(); task.error = 'Server stopped during this run. Review logs and run again.'; } }
     terminalPool.close();
     languagePool.close();
+    localDownloads.close();
     await gateway.close();
     await Promise.allSettled([...previews.values()].map(async preview => (await preview).close()));
     persist(); for (const client of clients) client.end(); clients.clear();
