@@ -376,3 +376,13 @@ Choose **Save as template** in the workflow creation form, or import a template 
 **Projects → Workspace backup** exports a local JSON document with task history, reports, project settings and templates. Restore replaces the current workspace after confirmation, saves a recovery copy in the application data folder, pauses workflows and routines, and clears old approvals. Git repositories, isolated worktree files, checkpoint objects and stored Keychain keys are separate. Reconnect missing project paths and model credentials as needed. Keep backups private because task reports and instructions can contain sensitive data.
 
 **Token usage → Daily token allowance** applies one optional input-plus-output limit to the workspace. Each run is attributed to its local start date. The scheduler pauses new AI runs and reports remaining allowance, ranked projects and endpoints. Active runners stop when their reported usage reaches the daily limit. Delayed or missing reports can understate consumption and cause overshoot. Local verification and inspections remain available.
+
+## Free and local assistants
+
+In the Mac app, open **Team → Free & local models** or **Apps & gateways**. OmniRoute-only workspaces keep their existing pinned combo and disable this library. Discovery reads model metadata. No chat or code is sent for discovery.
+
+- **Ollama** requires a running local server on port 11434 and the ollama executable. Choose Find installed models. Add one assistant or all missing assistants. Paste code into Quick Ask for these text-only agents. They cannot open project files. Known embedding, reranking and cloud names are filtered heuristically. Check any custom aliases yourself.
+- **OpenCode Zen** uses the installed opencode CLI and lists opencode/ entries ending in -free. Review tasks use Plan and edit tasks use Build. Free hosted providers may retain prompts. Review project permissions, plugins, provider terms and usage limits before approval. Plain text CLI agents do not supply token accounting or tool evidence.
+- **OpenRouter Free** loads the public catalog and keeps free variants and openrouter/free with zero input and output prices. Entries declaring incompatible endpoints or no tool support are excluded. Sign in via the Brave link and save your API key using Add key in the native Keychain dialog. Keys are shared by profiles at the same endpoint. Select a model for a new Codex task. The free router can select different providers between requests. Availability, pricing and daily quotas can change. Refresh before relying on an older catalog.
+
+Discovery is separate from inference. Check the selected model and agent before approving each task. Existing saved agents remain unchanged when you refresh.
