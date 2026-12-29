@@ -428,17 +428,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
     }
 
+    private func openProviderLink(_ url: URL) {
+        if url.absoluteString == "https://openrouter.ai/settings/keys",
+           let brave = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.brave.Browser") {
+            NSWorkspace.shared.open([url], withApplicationAt: brave, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
         if navigationAction.targetFrame?.isMainFrame == false, url.scheme == "http", url.host == "127.0.0.1" { decisionHandler(.allow); return }
         if url.scheme == "about" { decisionHandler(.allow); return }
         if let base = baseURL, url.scheme == base.scheme, url.host == base.host, url.port == base.port { decisionHandler(.allow); return }
-        if navigationAction.navigationType == .linkActivated, ["http", "https"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) }
+        if navigationAction.navigationType == .linkActivated, ["http", "https"].contains(url.scheme ?? "") { openProviderLink(url) }
         decisionHandler(.cancel)
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = navigationAction.request.url, ["http", "https"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) }
+        if let url = navigationAction.request.url, ["http", "https"].contains(url.scheme ?? "") { openProviderLink(url) }
         return nil
     }
 
